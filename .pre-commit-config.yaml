@@ -19,7 +19,14 @@ repos:
       - id: fix-byte-order-marker
 
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.18.1
+    rev: v0.24.2
     hooks:
       - id: markdownlint-cli2
         language_version: lts
+  - repo: https://github.com/tekwizely/pre-commit-golang
+    rev: v1.0.0-rc.4
+    hooks:
+      - id: go-fmt
+      - id: go-mod-tidy
+      - id: go-vet-mod
+      - id: golangci-lint-mod
