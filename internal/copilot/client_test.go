@@ -17,11 +17,6 @@ func newTestClient(t *testing.T, h http.HandlerFunc) *Client {
 	t.Cleanup(srv.Close)
 	c := New(nil)
 	c.BaseURL = srv.URL
-	tokens := 0
-	c.Token = func(context.Context) (string, error) {
-		tokens++
-		return "tok" + string(rune('0'+tokens)), nil
-	}
 	return c
 }
 
@@ -47,8 +42,8 @@ func TestCompleteSendsSystemAndToolsAndParsesToolCall(t *testing.T) {
 		if len(req["tools"].([]any)) != 1 {
 			t.Errorf("tools = %v", req["tools"])
 		}
-		if r.Header.Get("Authorization") != "Bearer tok1" {
-			t.Errorf("auth = %q", r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("Go client must not set auth = %q", r.Header.Get("Authorization"))
 		}
 		writeTestResponse(t, w, `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}}],"usage":{"total_tokens":3}}`)
 	})
@@ -69,22 +64,19 @@ func TestCompleteSendsSystemAndToolsAndParsesToolCall(t *testing.T) {
 	}
 }
 
-func TestRetriesOnceWithFreshTokenOn401(t *testing.T) {
+func TestDoesNotRetryUnauthorized(t *testing.T) {
 	calls := 0
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.Header.Get("Authorization") != "Bearer tok2" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		writeTestResponse(t, w, `{"choices":[{"message":{"content":"ok"}}]}`)
+		w.WriteHeader(http.StatusUnauthorized)
+		writeTestResponse(t, w, "unauthorized")
 	})
-	resp, err := c.Complete(context.Background(), chat.Request{Model: "m"})
-	if err != nil {
-		t.Fatal(err)
+	_, err := c.Complete(context.Background(), chat.Request{Model: "m"})
+	if err == nil {
+		t.Fatal("expected error")
 	}
-	if calls != 2 || resp.Message.Content != "ok" {
-		t.Errorf("calls=%d resp=%+v", calls, resp)
+	if calls != 1 {
+		t.Errorf("calls=%d", calls)
 	}
 }
 

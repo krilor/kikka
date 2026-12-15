@@ -1,5 +1,5 @@
-// Package copilot talks directly to the GitHub Copilot API, authenticating with
-// the token from `gh auth token`.
+// Package copilot talks directly to the GitHub Copilot API through the configured
+// proxy, which adds authentication.
 package copilot
 
 import (
@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -32,12 +31,9 @@ const (
 type Client struct {
 	HTTP    *http.Client
 	BaseURL string
-	// Token returns a GitHub token. Defaults to `gh auth token`.
-	Token func(ctx context.Context) (string, error)
-	Log   *calllog.Logger
+	Log     *calllog.Logger
 
 	mu        sync.Mutex
-	token     string
 	endpoints map[string][]string // model id -> endpoints, from Models
 }
 
@@ -45,72 +41,35 @@ func New(log *calllog.Logger) *Client {
 	return &Client{
 		HTTP:    &http.Client{Timeout: 5 * time.Minute},
 		BaseURL: baseURL,
-		Token:   ghToken,
 		Log:     log,
 	}
 }
 
-func ghToken(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "gh", "auth", "token").Output()
-	if err != nil {
-		return "", fmt.Errorf("gh auth token: %w", err)
-	}
-	t := strings.TrimSpace(string(out))
-	if t == "" {
-		return "", errors.New("gh auth token returned nothing; run `gh auth login`")
-	}
-	return t, nil
-}
-
-func (c *Client) bearer(ctx context.Context, refresh bool) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.token == "" || refresh {
-		t, err := c.Token(ctx)
-		if err != nil {
-			return "", err
-		}
-		c.token = t
-	}
-	return c.token, nil
-}
-
-// do performs a request and retries once with a fresh token on 401. It returns
-// the status and raw body.
+// do performs a request. Authentication is added by the proxy. It returns the
+// status and raw body.
 func (c *Client) do(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
-	for attempt := 0; ; attempt++ {
-		tok, err := c.bearer(ctx, attempt > 0)
-		if err != nil {
-			return 0, nil, err
-		}
-		req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(body))
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", userAgent)
-		req.Header.Set("Editor-Version", editorVersion)
-		req.Header.Set("Editor-Plugin-Version", pluginVersion)
-		req.Header.Set("Copilot-Integration-Id", integrationID)
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		resp, err := c.HTTP.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		data, err := io.ReadAll(resp.Body)
-		// Close errors do not affect the fully read response or the retry.
-		_ = resp.Body.Close()
-		if err != nil {
-			return resp.StatusCode, nil, err
-		}
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
-			continue
-		}
-		return resp.StatusCode, data, nil
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
 	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Editor-Version", editorVersion)
+	req.Header.Set("Editor-Plugin-Version", pluginVersion)
+	req.Header.Set("Copilot-Integration-Id", integrationID)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	data, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, data, nil
 }
 
 // raw makes a body loggable as JSON even when it is not valid JSON.

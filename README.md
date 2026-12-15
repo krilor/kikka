@@ -20,11 +20,12 @@ comfortable letting the model work.
 ## GitHub Copilot access
 
 Kikka uses direct API access, based on the [implementation in pi][pi-copilot],
-with the token obtained by calling `gh auth token`. The token is used as-is as a
-bearer token against `api.githubcopilot.com`. Requests go to `/chat/completions`
-for models that serve it, otherwise to `/responses`. Models that declare no
-endpoints are not listed, and models that serve neither endpoint are listed but
-cannot be selected.
+through mitmproxy. The proxy obtains the GitHub token with `gh auth token` and
+adds it as a bearer token when forwarding requests to `api.githubcopilot.com`.
+The Go client does not read or manage tokens. Requests go to
+`/chat/completions` for models that serve it, otherwise to `/responses`. Models
+that declare no endpoints are not listed, and models that serve neither endpoint
+are listed but cannot be selected.
 
 [pi-copilot]:
   https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/github-copilot.ts
@@ -32,8 +33,8 @@ cannot be selected.
 ## Usage
 
 ```sh
-just run                           # needs `gh auth login`
-just run -model claude-sonnet-5.5  # preselect another model in the picker
+just mitmproxy
+just run
 ```
 
 On start you pick a model (default `gpt-6-luna`) from the ones served by
@@ -49,6 +50,30 @@ message (`/system`), edit any message (`/edit N`), `/undo` and `/retry`.
 Every model request/response (raw bodies) and tool call/result is appended to a
 JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
 `~/.local/state/kikka/logs`), see `-log-dir`. Use `/log` to see the path.
+
+## Sandbox
+
+Bubblewrap and mitmproxy is used to create a isolated sandbox. Only required
+files are are added, and mostly using ro-binds. There is not network egress.
+HTTP and HTTPS traffic must be directed via HTTP proxy. mitmproxy is used to
+allowlist hosts. The proxy allows only HTTPS requests to hosts listed in
+`config/mitmproxy/allowed_hosts`. The proxy is exposed to the sandbox as a
+socket. A socat bridge creates a listener on the expected port (8080).
+
+### Mitmproxy
+
+Install with brew, start and add certs to system store
+
+```bash
+brew install --cask mitmproxy
+
+# start once to generate ca certs
+mitmdump & sleep 1 && kill $!
+
+# add to system store
+sudo ln -s "$HOME/.mitmproxy/mitmproxy-ca-cert.pem" /usr/local/share/ca-certificates/mitmproxy.crt
+sudo update-ca-certificates
+```
 
 ## License
 
