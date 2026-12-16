@@ -33,7 +33,7 @@ are listed but cannot be selected.
 ## Usage
 
 ```sh
-just mitmproxy
+just proxy  # keep running in a separate terminal
 just run
 ```
 
@@ -53,12 +53,28 @@ JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
 
 ## Sandbox
 
-Bubblewrap and mitmproxy is used to create a isolated sandbox. Only required
-files are are added, and mostly using ro-binds. There is not network egress.
-HTTP and HTTPS traffic must be directed via HTTP proxy. mitmproxy is used to
-allowlist hosts. The proxy allows only HTTPS requests to hosts listed in
-`config/mitmproxy/allowed_hosts`. The proxy is exposed to the sandbox as a
-socket. A socat bridge creates a listener on the expected port (8080).
+`sandbox.sh` runs Bubblewrap (`bwrap`) in a separate network namespace. The
+directories you pass are mounted read-write, and the first is the starting
+directory. With no command, it opens Bash with a `(sandbox)` prompt. Pass `--`
+followed by a command and its arguments to run that command instead.
+
+```sh
+./sandbox.sh --port 3128 --port 5432 . dir2
+./sandbox.sh --port 5432 . -- psql -h 127.0.0.1 -p 5432
+```
+
+Each `--port` requires a TCP service already listening on the host's
+`127.0.0.1`. If any requested port is inactive, the sandbox does not start.
+Port forwarding requires `socat` and `XDG_RUNTIME_DIR` set to an existing
+absolute directory. The script creates a private subdirectory there with a
+Unix socket for each port (for example, `3128.sock`) and removes it on exit.
+Only that subdirectory is mounted for forwarding, keeping each service
+reachable at the same loopback address and port inside the sandbox. Without
+`--port`, neither `socat` nor `XDG_RUNTIME_DIR` is required.
+
+`just run` forwards port 3128 and configures the harness to use mitmproxy for
+HTTP and HTTPS. The standalone script forwards ports but does not configure a
+proxy.
 
 ### Mitmproxy
 
@@ -68,7 +84,7 @@ Install with brew, start and add certs to system store
 brew install --cask mitmproxy
 
 # start once to generate ca certs
-mitmdump & sleep 1 && kill $!
+mitmdump --listen-port 3128 & sleep 1 && kill $!
 
 # add to system store
 sudo ln -s "$HOME/.mitmproxy/mitmproxy-ca-cert.pem" /usr/local/share/ca-certificates/mitmproxy.crt
