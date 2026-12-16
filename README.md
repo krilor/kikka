@@ -71,6 +71,7 @@ Unix socket for each port (for example, `3128.sock`) and removes it on exit.
 Only that subdirectory is mounted for forwarding, keeping each service
 reachable at the same loopback address and port inside the sandbox. Without
 `--port`, neither `socat` nor `XDG_RUNTIME_DIR` is required.
+`socat` output is suppressed; the launcher still reports bridge startup failures.
 
 `just run` forwards port 3128 and configures the harness to use mitmproxy for
 HTTP and HTTPS. The standalone script forwards ports but does not configure a

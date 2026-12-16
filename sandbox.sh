@@ -57,14 +57,13 @@ for directory in "${directories[@]}"; do
     mounts+=(--bind "$directory" "$directory")
 done
 
-socket_dir=
+host_socket_dir=
 bridges=()
 if ((${#ports[@]})); then
     command -v socat >/dev/null || die 'socat is required to forward ports'
     [[ ${XDG_RUNTIME_DIR-} == /* && -d $XDG_RUNTIME_DIR ]] ||
         die 'port forwarding requires XDG_RUNTIME_DIR to point to an existing absolute directory'
     host_socket_dir=$(mktemp -d -- "$XDG_RUNTIME_DIR/kikka.XXXXXXXX")
-    socket_dir="/run/${host_socket_dir##*/}"
 
     cleanup() {
         local pid port
@@ -87,7 +86,7 @@ if ((${#ports[@]})); then
         socket="$host_socket_dir/$port.sock"
         (
             cd -- "$host_socket_dir"
-            exec socat "UNIX-LISTEN:$port.sock,mode=0600,fork" "TCP4:127.0.0.1:$port"
+            exec socat "UNIX-LISTEN:$port.sock,mode=0600,fork" "TCP4:127.0.0.1:$port" >/dev/null 2>&1
         ) &
         bridge=$!
         bridges+=("$bridge")
@@ -111,11 +110,11 @@ bwrap --die-with-parent \
     --ro-bind-try /opt /opt \
     --dev-bind /dev/null /dev/null \
     --dev-bind /dev/urandom /dev/urandom \
-    --ro-bind-try "$HOME/.local/share/mise" "$HOME/.local/share/mise" \
+    --ro-bind-try "$HOME/.local" "$HOME/.local" \
     --ro-bind-try "$HOME/go/pkg/mod" "$HOME/go/pkg/mod" \
     --bind-try "$HOME/.cache" "$HOME/.cache" \
     --ro-bind-try /home/linuxbrew/.linuxbrew /home/linuxbrew/.linuxbrew \
-    --ro-bind-try "$HOME/.mitmproxy/mitmproxy-ca.pem" "$HOME/.mitmproxy/mitmproxy-ca.pem" \
+    --ro-bind-try "$HOME/.mitmproxy/mitmproxy-ca.pem" "/etc/ssl/certs/ca-certificates.crt" \
     --proc /proc \
     --tmpfs /tmp \
     --setenv HTTP_PROXY http://127.0.0.1:3128 \
@@ -127,8 +126,8 @@ bwrap --die-with-parent \
     --unsetenv ALL_PROXY \
     --unsetenv all_proxy \
     --setenv NODE_USE_ENV_PROXY 1 \
-    --setenv NODE_EXTRA_CA_CERTS "$HOME/.mitmproxy/mitmproxy-ca.pem" \
-    --setenv CURL_CA_BUNDLE "$HOME/.mitmproxy/mitmproxy-ca.pem" \
+    --setenv NODE_EXTRA_CA_CERTS "/etc/ssl/certs/ca-certificates.crt" \
+    --setenv CURL_CA_BUNDLE "/etc/ssl/certs/ca-certificates.crt" \
     --bind-try "$HOME/.pi" "$HOME/.pi" \
     "${mounts[@]}" \
     --chdir "${directories[0]}" \
@@ -139,7 +138,7 @@ bwrap --die-with-parent \
         while [[ $1 != -- ]]; do
             port=$1
             shift
-            socat "TCP4-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork" "UNIX-CONNECT:$socket_dir/$port.sock" &
+            socat "TCP4-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork" "UNIX-CONNECT:$socket_dir/$port.sock" >/dev/null 2>&1 &
             bridge=$!
             for ((attempt = 0; ; attempt++)); do
                 if ! kill -0 "$bridge" 2>/dev/null; then
