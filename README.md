@@ -37,6 +37,21 @@ just proxy  # keep running in a separate terminal
 just run
 ```
 
+The proxy allows HTTPS only to listed hosts and adds the Copilot token when
+forwarding to GitHub Copilot. `just install` installs the `proxy` command in
+`~/.local/bin`. To allow additional hosts for the installed proxy, add a separate
+file (for example, `local`) to `$XDG_CONFIG_HOME/kikka/mitmproxy/allowed_hosts.d`
+(default `~/.config/kikka/mitmproxy/allowed_hosts.d`). For `just proxy`, use
+[`config/mitmproxy/allowed_hosts.d`](./config/mitmproxy/allowed_hosts.d) in the
+checkout instead. Use one exact hostname per line; blank lines and lines
+starting with `#` are ignored. Restart the proxy to pick up changes.
+Reinstalling updates only the `defaults` file in the installed allowlist.
+
+Run `proxy --no-scripts` (or `just proxy --no-scripts`) to start without any
+scripts, including host filtering and Copilot authentication. This uses a
+temporary mitmproxy configuration directory and a fresh CA, so clients that
+trust your usual mitmproxy CA will not automatically trust this instance.
+
 On start you pick a model (default `gpt-6-luna`) from the ones served by
 `/chat/completions` or `/responses`. `/model` switches later.
 
