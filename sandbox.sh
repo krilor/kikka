@@ -52,6 +52,11 @@ for port in "${ports[@]}"; do
     fi
 done
 
+state_home=${XDG_STATE_HOME:-${XDG_STATE_DIR:-$HOME/.local/state}}
+[[ $state_home == /* ]] || die 'XDG state directory must be an absolute path'
+state_dir="$state_home/kikka"
+mkdir -p -m 700 -- "$state_dir"
+
 mounts=()
 for directory in "${directories[@]}"; do
     mounts+=(--bind "$directory" "$directory")
@@ -117,6 +122,7 @@ bwrap --die-with-parent \
     --ro-bind-try "$HOME/.mitmproxy/mitmproxy-ca.pem" "/etc/ssl/certs/ca-certificates.crt" \
     --proc /proc \
     --tmpfs /tmp \
+    --setenv XDG_STATE_HOME "$state_home" \
     --setenv HTTP_PROXY http://127.0.0.1:3128 \
     --setenv HTTPS_PROXY http://127.0.0.1:3128 \
     --setenv http_proxy http://127.0.0.1:3128 \
@@ -130,6 +136,7 @@ bwrap --die-with-parent \
     --setenv CURL_CA_BUNDLE "/etc/ssl/certs/ca-certificates.crt" \
     --bind-try "$HOME/.pi" "$HOME/.pi" \
     "${mounts[@]}" \
+    --bind "$state_dir" "$state_dir" \
     --chdir "${directories[0]}" \
     /bin/bash -c '
         set -euo pipefail

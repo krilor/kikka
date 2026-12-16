@@ -58,6 +58,10 @@ directories you pass are mounted read-write, and the first is the starting
 directory. With no command, it opens Bash with a `(sandbox)` prompt. Pass `--`
 followed by a command and its arguments to run that command instead.
 
+The sandbox creates and mounts the `kikka` state directory read-write so logs
+persist on the host. It uses `XDG_STATE_HOME`, then `XDG_STATE_DIR`, then
+`~/.local/state`, and sets both variables to the chosen path inside the sandbox.
+
 ```sh
 ./sandbox.sh --port 3128 --port 5432 . dir2
 ./sandbox.sh --port 5432 . -- psql -h 127.0.0.1 -p 5432
