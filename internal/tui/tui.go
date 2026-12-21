@@ -91,7 +91,7 @@ type model struct {
 
 	modelID string
 	system  string
-	msgs    []chat.Message
+	msgs    []chat.Item
 	models  []chat.Model
 	notes   []string
 
@@ -131,11 +131,13 @@ var (
 	roleStyle = map[chat.Role]lipgloss.Style{
 		chat.User:      lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("4")),
 		chat.Assistant: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2")),
-		chat.Tool:      lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5")),
+		toolRole:       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5")),
 		chat.System:    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3")),
 	}
 	errStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )
+
+const toolRole chat.Role = "tool" // Transcript styling only.
 
 // New creates the TUI model.
 func New(cfg Config) tea.Model {
@@ -155,23 +157,11 @@ func New(cfg Config) tea.Model {
 		vp:      viewport.New(),
 	}
 	if cfg.Resume != nil {
-		m.modelID, m.system = cfg.Resume.Model, cfg.Resume.System
-		for _, msg := range cfg.Resume.Messages {
-			m.appendMessage(msg)
-		}
+		m.modelID, m.system = cfg.Resume.Model, cfg.Resume.Instructions
+		m.msgs = slices.Clone(cfg.Resume.Input)
 		m.ta.SetValue(cfg.Resume.Draft)
 	}
 	return m
-}
-
-// appendMessage splits mixed replies into a text message and a call message.
-// Keep all calls from the reply together so pending calls share one result group.
-func (m *model) appendMessage(msg chat.Message) {
-	if msg.Role == chat.Assistant && msg.Content != "" && len(msg.ToolCalls) != 0 {
-		m.msgs = append(m.msgs, chat.Message{Role: chat.Assistant, Content: msg.Content})
-		msg.Content = ""
-	}
-	m.msgs = append(m.msgs, msg)
 }
 
 // Session returns the state to save after the program exits.
@@ -179,7 +169,7 @@ func (m *model) Session() session.State {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	state := session.State{Model: m.modelID, System: m.system, Messages: m.msgs}
+	state := session.State{Model: m.modelID, Instructions: m.system, Input: m.msgs}
 	if m.edit == editNone {
 		state.Draft = m.ta.Value()
 	}
@@ -226,13 +216,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.note(errStyle.Render("error: " + msg.err.Error()))
 		} else {
-			reply := msg.resp.Message
-			m.appendMessage(reply)
-			for _, tc := range reply.ToolCalls {
-				m.cfg.Log.Log("tool_call", tc)
+			m.msgs = append(m.msgs, msg.resp.Output...)
+			for _, item := range msg.resp.Output {
+				if item.Type == chat.FunctionCallItem {
+					m.cfg.Log.Log("tool_call", item)
+				}
 			}
-			if msg.resp.FinishReason != "" && msg.resp.FinishReason != "stop" && msg.resp.FinishReason != "tool_calls" {
-				m.note(dim.Render("finish reason: " + msg.resp.FinishReason))
+			if status := msg.resp.Status; status != "" && status != "completed" {
+				if details := msg.resp.IncompleteDetails; details != nil && details.Reason != "" {
+					status += ": " + details.Reason
+				}
+				m.note(dim.Render("response " + status))
 			}
 		}
 		m.refresh()
@@ -243,8 +237,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case toolResultMsg:
 		m.busy, m.cancel = false, nil
-		m.msgs = append(m.msgs, chat.Message{Role: chat.Tool, ToolCallID: msg.callID, Content: msg.output})
-		m.cfg.Log.Log("tool_result", map[string]any{"tool_call_id": msg.callID, "content": msg.output})
+		m.msgs = append(m.msgs, chat.ToolResult(msg.callID, msg.output))
+		m.cfg.Log.Log("tool_result", map[string]any{"call_id": msg.callID, "output": msg.output})
 		m.refresh()
 		return m, m.advance()
 
@@ -347,7 +341,7 @@ func (m *model) focusComposer() tea.Cmd {
 
 func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
 	i := m.selected - 1
-	calls := len(m.msgs[i].ToolCalls) != 0
+	editable := isEditable(m.msgs[i])
 	switch k {
 	case "up":
 		m.selected = max(1, m.selected-1)
@@ -371,7 +365,7 @@ func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
 			return nil
 		}
 	case "i":
-		if m.busy || calls {
+		if m.busy || !editable {
 			return nil
 		}
 		m.editMessage(i)
@@ -388,7 +382,7 @@ func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
 		m.ta.Reset()
 		return m.focusComposer()
 	case "c", "d":
-		if m.busy || (k == "c" && calls) {
+		if m.busy || (k == "c" && !editable) {
 			return nil
 		}
 		if pendingOp != k {
@@ -416,18 +410,49 @@ func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
 	return nil
 }
 
-// Keep an assistant's tool calls and their results together when inserting or deleting.
+// Keep function calls and their results together when inserting or deleting.
+// A Responses reply may interleave other output items between parallel calls.
 func (m *model) messageGroup(i int) (start, end int) {
-	start = i
-	for start > 0 && m.msgs[start].Role == chat.Tool {
-		start--
-	}
-	if len(m.msgs[start].ToolCalls) == 0 {
+	if m.msgs[i].Type != chat.FunctionCallItem && m.msgs[i].Type != chat.FunctionCallOutput {
 		return i, i + 1
 	}
-	end = start + 1
-	for end < len(m.msgs) && m.msgs[end].Role == chat.Tool {
+	start, end = i, i+1
+	for start > 0 && m.msgs[start-1].Type == chat.FunctionCallOutput {
+		start--
+	}
+	for end < len(m.msgs) && m.msgs[end].Type == chat.FunctionCallOutput {
 		end++
+	}
+	// Find the first call in this batch (after the previous results or user
+	// message), without absorbing any preamble before the first call.
+	for j := start; j > 0; {
+		j--
+		item := m.msgs[j]
+		if item.Type == chat.FunctionCallOutput || (item.Type == chat.Message && item.Role != chat.Assistant) {
+			break
+		}
+		if item.Type == chat.FunctionCallItem {
+			start = j
+		}
+	}
+	if m.msgs[end-1].Type == chat.FunctionCallOutput {
+		return start, end
+	}
+	for j := end; j < len(m.msgs); j++ {
+		item := m.msgs[j]
+		if item.Type == chat.Message && item.Role != chat.Assistant {
+			break
+		}
+		if item.Type == chat.FunctionCallOutput {
+			end = j + 1
+			for end < len(m.msgs) && m.msgs[end].Type == chat.FunctionCallOutput {
+				end++
+			}
+			break
+		}
+		if item.Type == chat.FunctionCallItem {
+			end = j + 1
+		}
 	}
 	return start, end
 }
@@ -454,7 +479,7 @@ func (m *model) shiftToggles(start, end, count int) {
 
 func (m *model) editMessage(i int) {
 	m.edit, m.editIdx = editMessage, i
-	m.ta.SetValue(m.msgs[i].Content)
+	m.ta.SetValue(m.msgs[i].Text())
 	m.ta.CursorEnd()
 }
 
@@ -672,7 +697,12 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.cfg.Log.Log("system_set", text)
 		m.edit = editNone
 	case m.edit == editMessage:
-		m.msgs[m.editIdx].Content = text
+		item := m.msgs[m.editIdx]
+		if item.Type == chat.FunctionCallOutput {
+			m.msgs[m.editIdx] = chat.ToolResult(item.CallID, text)
+		} else {
+			m.msgs[m.editIdx] = chat.TextMessage(item.Role, text)
+		}
 		m.cfg.Log.Log("message_edit", map[string]any{"index": m.editIdx + 1, "content": text})
 		m.edit = editNone
 	case m.edit == insertMessage:
@@ -680,7 +710,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.shiftToggles(m.editIdx, m.editIdx, 1)
-		msg := chat.Message{Role: chat.User, Content: text}
+		msg := chat.TextMessage(chat.User, text)
 		m.msgs = slices.Insert(m.msgs, m.editIdx, msg)
 		m.cfg.Log.Log("message_insert", map[string]any{"index": m.editIdx + 1, "message": msg})
 		m.edit = editNone
@@ -696,7 +726,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 			m.refresh()
 			return m, nil
 		}
-		m.msgs = append(m.msgs, chat.Message{Role: chat.User, Content: text})
+		m.msgs = append(m.msgs, chat.TextMessage(chat.User, text))
 		m.cfg.Log.Log("user_message", text)
 		m.ta.Reset()
 		m.refresh()
@@ -737,8 +767,8 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 			m.note(errStyle.Render("usage: /edit N, where N is a message number"))
 			break
 		}
-		if len(m.msgs[n-1].ToolCalls) != 0 {
-			m.note(errStyle.Render("tool call rows cannot be edited"))
+		if !isEditable(m.msgs[n-1]) {
+			m.note(errStyle.Render("only message and tool result rows can be edited"))
 			break
 		}
 		m.editMessage(n - 1)
@@ -751,9 +781,22 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		m.removeMessages(len(m.msgs)-1, len(m.msgs))
 		m.cfg.Log.Log("undo", last)
 	case "/retry":
-		if n := len(m.msgs); n > 0 && m.msgs[n-1].Role == chat.Assistant && len(chat.Pending(m.msgs)) == 0 {
-			m.cfg.Log.Log("undo", m.msgs[n-1])
-			m.removeMessages(n-1, n)
+		if len(chat.Pending(m.msgs)) == 0 {
+			// Regenerate the whole last reply, including its reasoning or other
+			// output items. A user message or tool result is an input boundary.
+			end := len(m.msgs)
+			start := end
+			for start > 0 {
+				item := m.msgs[start-1]
+				if item.Type == chat.FunctionCallOutput || (item.Type == chat.Message && item.Role != chat.Assistant) {
+					break
+				}
+				start--
+			}
+			for _, item := range m.msgs[start:end] {
+				m.cfg.Log.Log("undo", item)
+			}
+			m.removeMessages(start, end)
 		}
 		if len(m.msgs) == 0 {
 			m.note(errStyle.Render("nothing to retry"))
@@ -792,10 +835,10 @@ func (m *model) advance() tea.Cmd {
 	}
 	tc := pending[0]
 	ctx, cancel := context.WithCancel(context.Background())
-	m.busy, m.cancel, m.activity = true, cancel, "running "+tc.Function.Name
+	m.busy, m.cancel, m.activity = true, cancel, "running "+tc.Name
 	m.refresh()
 	return func() tea.Msg {
-		return toolResultMsg{callID: tc.ID, output: tools.Execute(ctx, tc)}
+		return toolResultMsg{callID: tc.CallID, output: tools.Execute(ctx, tc)}
 	}
 }
 
@@ -804,10 +847,11 @@ func (m *model) send() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.busy, m.cancel, m.activity = true, cancel, "waiting for "+m.modelID
 	req := chat.Request{
-		Model:    m.modelID,
-		System:   m.system,
-		Messages: slices.Clone(m.msgs),
-		Tools:    []chat.ToolDef{chat.BashToolDef()},
+		Model:        m.modelID,
+		Instructions: m.system,
+		Input:        slices.Clone(m.msgs),
+		Tools:        []chat.ToolDef{chat.BashToolDef()},
+		Include:      []string{"reasoning.encrypted_content"},
 	}
 	return func() tea.Msg {
 		resp, err := m.cfg.Provider.Complete(ctx, req)
@@ -837,38 +881,44 @@ func (m *model) refresh() {
 	}
 }
 
-func collapsible(msg chat.Message) bool {
-	return msg.Role == chat.Assistant || msg.Role == chat.Tool
+func isEditable(item chat.Item) bool {
+	return item.Type == chat.Message || item.Type == chat.FunctionCallOutput
+}
+
+func collapsible(item chat.Item) bool {
+	return item.Type != chat.Message || item.Role == chat.Assistant
 }
 
 func (m *model) isExpanded(i int) bool {
 	msg := m.msgs[i]
-	defaultExpanded := msg.Role == chat.Assistant && len(msg.ToolCalls) == 0
+	defaultExpanded := msg.Type == chat.Message && msg.Role == chat.Assistant
 	return defaultExpanded != m.toggled[i]
 }
 
-func messageType(msg chat.Message) string {
-	if len(msg.ToolCalls) != 0 {
-		label := "tool call"
-		if len(msg.ToolCalls) > 1 {
-			label = "tool calls"
+func messageType(item chat.Item) string {
+	switch item.Type {
+	case chat.FunctionCallItem:
+		if item.Name != "" {
+			return "tool call (" + item.Name + ")"
 		}
-		var names []string
-		for _, call := range msg.ToolCalls {
-			name := call.Function.Name
-			if name != "" && !slices.Contains(names, name) {
-				names = append(names, name)
-			}
-		}
-		if len(names) != 0 {
-			label += " (" + strings.Join(names, ", ") + ")"
-		}
-		return label
-	}
-	if msg.Role == chat.Tool {
+		return "tool call"
+	case chat.FunctionCallOutput:
 		return "tool result"
+	case chat.Message:
+		return string(item.Role)
+	default:
+		return item.Type
 	}
-	return string(msg.Role)
+}
+
+func itemRole(item chat.Item) chat.Role {
+	if item.Type == chat.Message {
+		return item.Role
+	}
+	if item.Type == chat.FunctionCallOutput {
+		return toolRole
+	}
+	return chat.Assistant
 }
 
 func (m *model) transcript() (string, []int) {
@@ -893,18 +943,17 @@ func (m *model) transcript() (string, []int) {
 		}
 		if collapsible(msg) {
 			if !m.isExpanded(i) {
-				fmt.Fprintf(&b, "%s %s\n", roleStyle[msg.Role].Render(prefix+label), dim.Render("▸ collapsed"))
+				fmt.Fprintf(&b, "%s %s\n", roleStyle[itemRole(msg)].Render(prefix+label), dim.Render("▸ collapsed"))
 				continue
 			}
 			label += " ▾"
 		}
-		fmt.Fprintf(&b, "%s\n", roleStyle[msg.Role].Render(prefix+label))
-		if len(msg.ToolCalls) != 0 {
-			for _, tc := range msg.ToolCalls {
-				fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Function.Name+": ")+tc.Describe()))
-			}
-		} else if msg.Content != "" {
-			fmt.Fprintln(&b, m.renderContent(msg, wrap))
+		fmt.Fprintf(&b, "%s\n", roleStyle[itemRole(msg)].Render(prefix+label))
+		if msg.Type == chat.FunctionCallItem {
+			tc := msg.Call()
+			fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Name+": ")+tc.Describe()))
+		} else if text := msg.Text(); text != "" {
+			fmt.Fprintln(&b, m.renderContent(text, msg.Role, wrap))
 		}
 		b.WriteString("\n")
 	}
@@ -917,13 +966,13 @@ func (m *model) transcript() (string, []int) {
 	return b.String(), lines
 }
 
-func (m *model) renderContent(msg chat.Message, wrap lipgloss.Style) string {
-	if msg.Role == chat.Assistant && m.markdown != nil {
-		if rendered, err := m.markdown.Render(msg.Content); err == nil {
+func (m *model) renderContent(text string, role chat.Role, wrap lipgloss.Style) string {
+	if role == chat.Assistant && m.markdown != nil {
+		if rendered, err := m.markdown.Render(text); err == nil {
 			return strings.Trim(rendered, "\n")
 		}
 	}
-	return wrap.Render(msg.Content)
+	return wrap.Render(text)
 }
 
 func (m *model) status() string {
@@ -975,7 +1024,7 @@ func (m *model) View() tea.View {
 	if m.cfg.Log != nil {
 		header += dim.Render(" · log " + m.cfg.Log.Path())
 	}
-	status := roleStyle[chat.Tool].Render(m.status())
+	status := roleStyle[toolRole].Render(m.status())
 
 	v := tea.NewView(strings.Join([]string{
 		lipgloss.NewStyle().MaxWidth(m.width).Render(header),

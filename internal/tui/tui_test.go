@@ -65,12 +65,10 @@ func (s *scriptedProvider) Complete(ctx context.Context, req chat.Request) (chat
 }
 
 func TestBashToolRunsAutomatically(t *testing.T) {
-	call := chat.ToolCall{ID: "c1", Type: "function", Function: chat.Call{
-		Name: chat.BashTool, Arguments: `{"command":"echo hello"}`,
-	}}
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello"}`}
 	sp := &scriptedProvider{replies: []chat.Response{
-		{Message: chat.Message{Role: chat.Assistant, Content: "I will use a tool", ToolCalls: []chat.ToolCall{call}}},
-		{Message: chat.Message{Role: chat.Assistant, Content: "done"}},
+		{Output: []chat.Item{chat.TextMessage(chat.Assistant, "I will use a tool"), call.Item()}},
+		{Output: []chat.Item{chat.TextMessage(chat.Assistant, "done")}},
 	}}
 	m := newPicked(&sp.fakeProvider, "sys")
 	m.cfg.Provider = sp
@@ -80,16 +78,16 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	if len(sp.reqs) != 2 {
 		t.Fatalf("expected the tool result to be sent back automatically, got %d calls", len(sp.reqs))
 	}
-	if r := sp.reqs[0]; r.System != "sys" || r.Model != "m1" || len(r.Tools) != 1 || r.Tools[0].Function.Name != chat.BashTool {
+	if r := sp.reqs[0]; r.Instructions != "sys" || r.Model != "m1" || len(r.Tools) != 1 || r.Tools[0].Name != chat.BashTool {
 		t.Errorf("request = %+v", r)
 	}
-	got := sp.reqs[1].Messages
-	if len(got) != 4 || got[1].Role != chat.Assistant || got[1].Content != "I will use a tool" || len(got[1].ToolCalls) != 0 ||
-		got[2].Role != chat.Assistant || got[2].Content != "" || len(got[2].ToolCalls) != 1 || got[2].ToolCalls[0] != call ||
-		got[3].Role != chat.Tool || got[3].ToolCallID != "c1" || got[3].Content != "hello\n[exit code 0]" {
+	got := sp.reqs[1].Input
+	if len(got) != 4 || got[1].Role != chat.Assistant || got[1].Text() != "I will use a tool" ||
+		got[2].Type != chat.FunctionCallItem || got[2].Call() != call ||
+		got[3].Type != chat.FunctionCallOutput || got[3].CallID != "c1" || got[3].Text() != "hello\n[exit code 0]" {
 		t.Errorf("second request messages = %+v", got)
 	}
-	if last := m.msgs[len(m.msgs)-1]; last.Content != "done" || m.busy {
+	if last := m.msgs[len(m.msgs)-1]; last.Text() != "done" || m.busy {
 		t.Errorf("last = %+v busy=%v", last, m.busy)
 	}
 	text := m.vp.GetContent()
@@ -123,26 +121,26 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 }
 
 func TestRetryRunsPendingToolCalls(t *testing.T) {
-	call := chat.ToolCall{ID: "c1", Function: chat.Call{Name: chat.BashTool, Arguments: `{"command":"echo again"}`}}
-	sp := &scriptedProvider{replies: []chat.Response{{Message: chat.Message{Role: chat.Assistant, Content: "ok"}}}}
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo again"}`}
+	sp := &scriptedProvider{replies: []chat.Response{{Output: []chat.Item{chat.TextMessage(chat.Assistant, "ok")}}}}
 	m := newPicked(&sp.fakeProvider, "")
 	m.cfg.Provider = sp
-	m.msgs = []chat.Message{
-		{Role: chat.User, Content: "go"},
-		{Role: chat.Assistant, ToolCalls: []chat.ToolCall{call}},
+	m.msgs = []chat.Item{
+		chat.TextMessage(chat.User, "go"),
+		call.Item(),
 	}
 	typeAndEnter(t, m, "typed while pending")
 	if len(m.msgs) != 2 {
 		t.Fatalf("a message must not be appended after unanswered tool calls: %+v", m.msgs)
 	}
 	typeAndEnter(t, m, "/retry")
-	if len(sp.reqs) != 1 || sp.reqs[0].Messages[2].Content != "again\n[exit code 0]" {
+	if len(sp.reqs) != 1 || sp.reqs[0].Input[2].Text() != "again\n[exit code 0]" {
 		t.Errorf("requests = %+v", sp.reqs)
 	}
 }
 
 func TestEditSystemAndMessageThenRetry(t *testing.T) {
-	fp := &fakeProvider{reply: chat.Response{Message: chat.Message{Role: chat.Assistant, Content: "hi"}}}
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "hi")}}}
 	m := newPicked(fp, "sys")
 
 	typeAndEnter(t, m, "hello")
@@ -159,17 +157,17 @@ func TestEditSystemAndMessageThenRetry(t *testing.T) {
 		t.Fatalf("want 2 calls, got %d", len(fp.reqs))
 	}
 	r := fp.reqs[1]
-	if r.System != "new sys" || len(r.Messages) != 1 || r.Messages[0].Content != "edited" {
+	if r.Instructions != "new sys" || len(r.Input) != 1 || r.Input[0].Text() != "edited" {
 		t.Errorf("retry request = %+v", r)
 	}
 }
 
 func TestUndoAndSlashEscape(t *testing.T) {
-	fp := &fakeProvider{reply: chat.Response{Message: chat.Message{Role: chat.Assistant, Content: "hi"}}}
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "hi")}}}
 	m := newPicked(fp, "")
 	typeAndEnter(t, m, "//etc/passwd")
-	if m.msgs[0].Content != "/etc/passwd" {
-		t.Errorf("content = %q", m.msgs[0].Content)
+	if m.msgs[0].Text() != "/etc/passwd" {
+		t.Errorf("content = %q", m.msgs[0].Text())
 	}
 	typeAndEnter(t, m, "/undo")
 	typeAndEnter(t, m, "/undo")
@@ -228,10 +226,10 @@ func TestPickerRefusesUnselectableModel(t *testing.T) {
 func TestTranscriptRendersAssistantMarkdownOnly(t *testing.T) {
 	t.Setenv("GLAMOUR_STYLE", "dark")
 	const reply = "**assistant text**\n\n```go\nfmt.Println(42)\n```"
-	fp := &fakeProvider{reply: chat.Response{Message: chat.Message{Role: chat.Assistant, Content: reply}}}
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, reply)}}}
 	m := newPicked(fp, "**system text**")
 	typeAndEnter(t, m, "**user text**")
-	m.msgs = append(m.msgs, chat.Message{Role: chat.Tool, Content: "**tool output**"})
+	m.msgs = append(m.msgs, chat.ToolResult("", "**tool output**"))
 
 	press(m, tea.KeyUp, tea.KeySpace, tea.KeyUp)
 	got, _ := m.transcript()
@@ -253,7 +251,7 @@ func TestTranscriptRendersAssistantMarkdownOnly(t *testing.T) {
 func TestAssistantMarkdownReflowsOnResize(t *testing.T) {
 	t.Setenv("GLAMOUR_STYLE", "dark")
 	m := newPicked(&fakeProvider{}, "")
-	m.msgs = []chat.Message{{Role: chat.Assistant, Content: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"}}
+	m.msgs = []chat.Item{chat.TextMessage(chat.Assistant, "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda")}
 	wide, _ := m.transcript()
 	m.Update(tea.WindowSizeMsg{Width: 30, Height: 30})
 	narrow, _ := m.transcript()
@@ -265,7 +263,7 @@ func TestAssistantMarkdownReflowsOnResize(t *testing.T) {
 func TestAssistantMarkdownFallsBackWhenStyleIsUnavailable(t *testing.T) {
 	t.Setenv("GLAMOUR_STYLE", filepath.Join(t.TempDir(), "missing.json"))
 	m := newPicked(&fakeProvider{}, "")
-	m.msgs = []chat.Message{{Role: chat.Assistant, Content: "**raw reply**"}}
+	m.msgs = []chat.Item{chat.TextMessage(chat.Assistant, "**raw reply**")}
 	if got, _ := m.transcript(); !strings.Contains(got, "**raw reply**") {
 		t.Errorf("transcript missing raw reply: %q", got)
 	}
@@ -320,7 +318,7 @@ func press(m *model, keys ...rune) {
 
 func TestBrowseAndToggleReply(t *testing.T) {
 	const reply = "first line of the reply"
-	fp := &fakeProvider{reply: chat.Response{Message: chat.Message{Role: chat.Assistant, Content: reply + strings.Repeat("\nmore text", 40)}}}
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, reply+strings.Repeat("\nmore text", 40))}}}
 	m := newPicked(fp, "")
 	m.markdown = nil
 	typeAndEnter(t, m, "question")
@@ -356,14 +354,14 @@ func TestBrowseAndToggleReply(t *testing.T) {
 
 func TestTranscriptEditAndDelete(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "")
-	m.msgs = []chat.Message{{Role: chat.User, Content: "question"}, {Role: chat.Assistant, Content: "reply"}}
+	m.msgs = []chat.Item{chat.TextMessage(chat.User, "question"), chat.TextMessage(chat.Assistant, "reply")}
 	press(m, tea.KeyUp, 'i')
 	if m.edit != editMessage || m.ta.Value() != "reply" || !m.ta.Focused() {
 		t.Fatal("i should open the selected message in the editor")
 	}
 	m.ta.SetValue("edited")
 	press(m, tea.KeyEnter)
-	if m.msgs[1].Content != "edited" {
+	if m.msgs[1].Text() != "edited" {
 		t.Fatal("enter should save the edit")
 	}
 	press(m, tea.KeyUp, tea.KeySpace, 'd', tea.KeyUp, 'd')
@@ -382,27 +380,30 @@ func TestTranscriptEditAndDelete(t *testing.T) {
 
 func TestTranscriptDeleteKeepsToolHistoryConsistent(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "")
-	m.msgs = []chat.Message{
-		{Role: chat.User, Content: "question"},
-		{Role: chat.Assistant, Content: "using a tool"},
-		{Role: chat.Assistant, ToolCalls: []chat.ToolCall{{ID: "c1"}}},
-		{Role: chat.Tool, ToolCallID: "c1", Content: "result"},
-		{Role: chat.Assistant, Content: "reply"},
+	m.msgs = []chat.Item{
+		chat.TextMessage(chat.User, "question"),
+		chat.TextMessage(chat.Assistant, "using a tool"),
+		(chat.FunctionCall{CallID: "c1"}).Item(),
+		chat.ToolResult("c1", "result"),
+		chat.TextMessage(chat.Assistant, "reply"),
 	}
 	press(m, tea.KeyUp, tea.KeyUp, tea.KeyUp, 'd', 'd')
-	if len(m.msgs) != 3 || m.msgs[1].Content != "using a tool" || m.msgs[2].Content != "reply" || m.selected != 3 {
+	if len(m.msgs) != 3 || m.msgs[1].Text() != "using a tool" || m.msgs[2].Text() != "reply" || m.selected != 3 {
 		t.Fatalf("deleting a split tool call row should remove its results but keep the assistant text: %+v", m.msgs)
 	}
 }
 
 func TestRetriedReplyStartsExpanded(t *testing.T) {
-	fp := &fakeProvider{reply: chat.Response{Message: chat.Message{Role: chat.Assistant, Content: "old reply"}}}
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{{Type: "reasoning"}, chat.TextMessage(chat.Assistant, "old reply")}}}
 	m := newPicked(fp, "")
 	m.markdown = nil
 	typeAndEnter(t, m, "question")
 	press(m, tea.KeyUp, tea.KeySpace, tea.KeyEscape)
-	fp.reply.Message.Content = "replacement reply"
+	fp.reply.Output = []chat.Item{chat.TextMessage(chat.Assistant, "replacement reply")}
 	typeAndEnter(t, m, "/retry")
+	if len(fp.reqs) != 2 || len(fp.reqs[1].Input) != 1 || fp.reqs[1].Input[0].Role != chat.User {
+		t.Fatalf("retry should remove all items in the previous reply: %+v", fp.reqs)
+	}
 	if got := m.vp.GetContent(); !strings.Contains(got, "replacement reply") || strings.Contains(got, "collapsed") {
 		t.Fatalf("replacement reply should start expanded even if the previous one was collapsed: %q", got)
 	}
@@ -416,10 +417,10 @@ func TestTranscriptOpenMessage(t *testing.T) {
 		t.Run(string(tc.key), func(t *testing.T) {
 			fp := &fakeProvider{}
 			m := newPicked(fp, "")
-			m.msgs = []chat.Message{
-				{Role: chat.User, Content: "question"},
-				{Role: chat.Assistant, Content: "reply"},
-				{Role: chat.User, Content: "follow-up"},
+			m.msgs = []chat.Item{
+				chat.TextMessage(chat.User, "question"),
+				chat.TextMessage(chat.Assistant, "reply"),
+				chat.TextMessage(chat.User, "follow-up"),
 			}
 			press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace, tc.key)
 			if m.edit != insertMessage || m.ta.Value() != "" || !m.ta.Focused() || len(m.msgs) != 3 {
@@ -427,7 +428,7 @@ func TestTranscriptOpenMessage(t *testing.T) {
 			}
 			m.ta.SetValue("/literal text")
 			press(m, tea.KeyEnter)
-			if len(m.msgs) != 4 || m.msgs[tc.idx].Role != chat.User || m.msgs[tc.idx].Content != "/literal text" || len(fp.reqs) != 0 {
+			if len(m.msgs) != 4 || m.msgs[tc.idx].Role != chat.User || m.msgs[tc.idx].Text() != "/literal text" || len(fp.reqs) != 0 {
 				t.Fatalf("expected a user message inserted without a request: %+v", m.msgs)
 			}
 			replyIdx := 1
@@ -447,21 +448,21 @@ func TestTranscriptOpenMessage(t *testing.T) {
 
 func TestTranscriptChangeMessage(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "")
-	m.msgs = []chat.Message{{Role: chat.Assistant, Content: "first\nsecond"}}
+	m.msgs = []chat.Item{chat.TextMessage(chat.Assistant, "first\nsecond")}
 	press(m, tea.KeyUp, 'c', tea.KeyUp, 'c')
 	if m.edit != editNone {
 		t.Fatal("navigation should reset the pending change shortcut")
 	}
 	press(m, 'c')
-	if m.edit != editMessage || !m.ta.Focused() || m.ta.Value() != "" || m.msgs[0].Content != "first\nsecond" {
+	if m.edit != editMessage || !m.ta.Focused() || m.ta.Value() != "" || m.msgs[0].Text() != "first\nsecond" {
 		t.Fatal("cc should clear the editor, not the saved message")
 	}
 	press(m, tea.KeyEscape)
-	if m.edit != editNone || m.msgs[0].Content != "first\nsecond" {
+	if m.edit != editNone || m.msgs[0].Text() != "first\nsecond" {
 		t.Fatal("escape should restore the original message")
 	}
 	press(m, tea.KeyUp, 'c', 'c', 'c', 'o', tea.KeyEnter)
-	if m.msgs[0].Role != chat.Assistant || m.msgs[0].Content != "co" {
+	if m.msgs[0].Role != chat.Assistant || m.msgs[0].Text() != "co" {
 		t.Fatalf("enter should save the replacement in the same message: %+v", m.msgs[0])
 	}
 }
@@ -469,7 +470,7 @@ func TestTranscriptChangeMessage(t *testing.T) {
 func TestTranscriptPageKeys(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "")
 	for i := 1; i <= 100; i++ {
-		m.msgs = append(m.msgs, chat.Message{Role: chat.Assistant, Content: fmt.Sprint(i)})
+		m.msgs = append(m.msgs, chat.TextMessage(chat.Assistant, fmt.Sprint(i)))
 	}
 	press(m, tea.KeyUp)
 	bottom := m.vp.YOffset()
@@ -493,9 +494,7 @@ func TestTranscriptPageKeys(t *testing.T) {
 func TestTranscriptPageKeysScrollThroughLongReply(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "")
 	m.markdown = nil
-	m.Update(completionMsg{resp: chat.Response{Message: chat.Message{
-		Role: chat.Assistant, Content: strings.Repeat("long reply\n", 100),
-	}}})
+	m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, strings.Repeat("long reply\n", 100))}}})
 	press(m, tea.KeyUp)
 	top := m.vp.YOffset()
 	press(m, tea.KeyPgDown)
@@ -509,10 +508,10 @@ func TestTranscriptPageKeysScrollThroughLongReply(t *testing.T) {
 }
 
 func TestResumeRestoresConversationWithoutSending(t *testing.T) {
-	fp := &fakeProvider{reply: chat.Response{Message: chat.Message{Role: chat.Assistant, Content: "reply"}}}
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "reply")}}}
 	saved := session.State{
-		Model: "m2", System: "edited system", Draft: "next question",
-		Messages: []chat.Message{{Role: chat.User, Content: "previous question"}},
+		Model: "m2", Instructions: "edited system", Draft: "next question",
+		Input: []chat.Item{chat.TextMessage(chat.User, "previous question")},
 	}
 	m := New(Config{Provider: fp, Model: "m1", Resume: &saved}).(*model)
 	_, cmd := m.Update(m.loadModels())
@@ -528,38 +527,15 @@ func TestResumeRestoresConversationWithoutSending(t *testing.T) {
 		t.Fatalf("got %d requests; want 1", len(fp.reqs))
 	}
 	req := fp.reqs[0]
-	if req.Model != saved.Model || req.System != saved.System || len(req.Messages) != 2 ||
-		req.Messages[0].Content != saved.Messages[0].Content || req.Messages[1].Content != saved.Draft {
+	if req.Model != saved.Model || req.Instructions != saved.Instructions || len(req.Input) != 2 ||
+		req.Input[0].Text() != saved.Input[0].Text() || req.Input[1].Text() != saved.Draft {
 		t.Fatalf("unexpected resumed request: %+v", req)
 	}
 }
 
-func TestResumeSplitsLegacyMixedReply(t *testing.T) {
-	saved := session.State{Messages: []chat.Message{
-		{Role: chat.Assistant, Content: "earlier reply"},
-		{Role: chat.User, Content: "next question"},
-		{Role: chat.Assistant, Content: "using a tool", ToolCalls: []chat.ToolCall{{ID: "c1"}}},
-	}}
-	m := New(Config{Resume: &saved}).(*model)
-	msgs := m.Session().Messages
-	if len(msgs) != 4 || msgs[2].Content != "using a tool" || len(msgs[2].ToolCalls) != 0 ||
-		msgs[3].Content != "" || len(msgs[3].ToolCalls) != 1 || msgs[3].ToolCalls[0].ID != "c1" {
-		t.Fatalf("resumed session messages = %+v", msgs)
-	}
-	got, lines := m.transcript()
-	if len(lines) != 4 || !strings.Contains(got, "earlier reply") || !strings.Contains(got, "using a tool") ||
-		!strings.Contains(got, "[4] tool call") || strings.Count(got, "collapsed") != 1 {
-		t.Fatalf("resumed transcript has incorrect default expansion or rows: %q", got)
-	}
-}
-
-func TestToolCallHeaderListsDistinctToolNames(t *testing.T) {
-	msg := chat.Message{Role: chat.Assistant, ToolCalls: []chat.ToolCall{
-		{Function: chat.Call{Name: "bash"}},
-		{Function: chat.Call{Name: "bash"}},
-		{Function: chat.Call{Name: "other"}},
-	}}
-	if got := messageType(msg); got != "tool calls (bash, other)" {
+func TestToolCallHeaderNamesTool(t *testing.T) {
+	item := (chat.FunctionCall{Name: "bash"}).Item()
+	if got := messageType(item); got != "tool call (bash)" {
 		t.Errorf("tool call header = %q", got)
 	}
 }

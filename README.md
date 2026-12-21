@@ -23,9 +23,10 @@ Kikka uses direct API access, based on the [implementation in pi][pi-copilot],
 through mitmproxy. The proxy obtains the GitHub token with `gh auth token` and
 adds it as a bearer token when forwarding requests to `api.githubcopilot.com`.
 The Go client does not read or manage tokens. Requests go to
-`/chat/completions` for models that serve it, otherwise to `/responses`. Models
-that declare no endpoints are not listed, and models that serve neither endpoint
-are listed but cannot be selected.
+`/responses` when the model serves it. For models that only serve
+`/chat/completions`, the client translates the Responses-format conversation at
+the API boundary. Models that declare no endpoints are not listed. Models that
+serve neither endpoint are listed but cannot be selected.
 
 [pi-copilot]:
   https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/github-copilot.ts
@@ -57,7 +58,7 @@ On start you pick a model (default `gpt-6-luna`) from the ones served by
 
 The conversation is shown with numbered rows. Assistant text starts expanded;
 tool calls and results start collapsed. When an assistant reply includes both
-text and tool calls, they appear on separate rows. From an empty composer,
+text and tool calls, each appears on its own row. From an empty composer,
 press ↑ to select the newest row, then use ↑/↓ to browse or Page Up /
 Page Down to move a page at a time. Space toggles the selected assistant or
 tool message, `dd` deletes

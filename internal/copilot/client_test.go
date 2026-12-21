@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,16 +49,16 @@ func TestCompleteSendsSystemAndToolsAndParsesToolCall(t *testing.T) {
 		writeTestResponse(t, w, `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}}],"usage":{"total_tokens":3}}`)
 	})
 	resp, err := c.Complete(context.Background(), chat.Request{
-		Model:    "m",
-		System:   "sys",
-		Messages: []chat.Message{{Role: chat.User, Content: "hi"}},
-		Tools:    []chat.ToolDef{chat.BashToolDef()},
+		Model:        "m",
+		Instructions: "sys",
+		Input:        []chat.Item{chat.TextMessage(chat.User, "hi")},
+		Tools:        []chat.ToolDef{chat.BashToolDef()},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].Describe() != "ls" {
-		t.Errorf("tool calls = %+v", resp.Message.ToolCalls)
+	if len(resp.Output) != 1 || resp.Output[0].Call().Describe() != "ls" {
+		t.Errorf("tool calls = %+v", resp.Output)
 	}
 	if resp.Usage.TotalTokens != 3 {
 		t.Errorf("usage = %+v", resp.Usage)
@@ -130,7 +131,7 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
 		if r.URL.Path == "/models" {
-			writeTestResponse(t, w, `{"data":[{"id":"r","capabilities":{"type":"chat"},"supported_endpoints":["/responses"]}]}`)
+			writeTestResponse(t, w, `{"data":[{"id":"r","capabilities":{"type":"chat"},"supported_endpoints":["/chat/completions","/responses"]}]}`)
 			return
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -140,7 +141,7 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 		}
 		writeTestResponse(t, w, `{"status":"completed","output":[
 			{"type":"reasoning","content":[]},
-			{"type":"message","content":[{"type":"output_text","text":"hello"}]},
+			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]},
 			{"type":"function_call","call_id":"c9","name":"bash","arguments":"{\"command\":\"ls\"}"}
 		],"usage":{"input_tokens":4,"output_tokens":5,"total_tokens":9}}`)
 	})
@@ -148,12 +149,12 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := c.Complete(context.Background(), chat.Request{
-		Model:  "r",
-		System: "sys",
-		Messages: []chat.Message{
-			{Role: chat.User, Content: "hi"},
-			{Role: chat.Assistant, ToolCalls: []chat.ToolCall{{ID: "c1", Function: chat.Call{Name: "bash", Arguments: "{}"}}}},
-			{Role: chat.Tool, ToolCallID: "c1", Content: "out"},
+		Model:        "r",
+		Instructions: "sys",
+		Input: []chat.Item{
+			chat.TextMessage(chat.User, "hi"),
+			(chat.FunctionCall{CallID: "c1", Name: "bash", Arguments: "{}"}).Item(),
+			chat.ToolResult("c1", "out"),
 		},
 		Tools: []chat.ToolDef{chat.BashToolDef()},
 	})
@@ -179,10 +180,62 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 	if tool["name"] != "bash" || tool["type"] != "function" {
 		t.Errorf("tool = %v", tool)
 	}
-	if resp.Message.Content != "hello" || len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].ID != "c9" {
-		t.Errorf("message = %+v", resp.Message)
+	if len(resp.Output) != 3 || resp.Output[0].Type != "reasoning" || resp.Output[1].Text() != "hello" || resp.Output[2].CallID != "c9" {
+		t.Errorf("message = %+v", resp.Output)
 	}
-	if resp.FinishReason != "tool_calls" || resp.Usage.TotalTokens != 9 {
-		t.Errorf("finish=%q usage=%+v", resp.FinishReason, resp.Usage)
+	if resp.Status != "completed" || resp.Usage.TotalTokens != 9 {
+		t.Errorf("finish=%q usage=%+v", resp.Status, resp.Usage)
+	}
+}
+
+func TestResponsesReplaysOutputItems(t *testing.T) {
+	const output = `[
+		{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},
+		{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[]}]},
+		{"type":"function_call","id":"fc_1","status":"completed","call_id":"c1","name":"bash","arguments":"{}"}
+	]`
+	var replay []json.RawMessage
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != endpointResponses {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		var req struct {
+			Input []json.RawMessage `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if len(req.Input) > 1 {
+			replay = req.Input
+		}
+		writeTestResponse(t, w, `{"status":"completed","output":`+output+`}`)
+	})
+	c.endpoints = map[string][]string{"m": {endpointResponses}}
+	req := chat.Request{Model: "m", Input: []chat.Item{chat.TextMessage(chat.User, "hello")}}
+	resp, err := c.Complete(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Input = append(req.Input, resp.Output...)
+	req.Input = append(req.Input, chat.ToolResult("c1", ""))
+	if _, err := c.Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	var want []any
+	if err := json.Unmarshal([]byte(output), &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(replay) != 5 {
+		t.Fatalf("replayed input = %s", replay)
+	}
+	for i, item := range replay[1:4] {
+		var got any
+		if err := json.Unmarshal(item, &got); err != nil || !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("replayed item %d = %s; want %v", i, item, want[i])
+		}
+	}
+	var result chat.Item
+	if err := json.Unmarshal(replay[4], &result); err != nil || result.CallID != "c1" || string(result.Output) != `""` {
+		t.Errorf("replayed tool result = %s", replay[4])
 	}
 }

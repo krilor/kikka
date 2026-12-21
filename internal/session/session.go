@@ -14,10 +14,10 @@ import (
 
 // State contains the conversation as it was when the TUI closed.
 type State struct {
-	Model    string         `json:"model"`
-	System   string         `json:"system"`
-	Messages []chat.Message `json:"messages"`
-	Draft    string         `json:"draft,omitempty"`
+	Model        string      `json:"model"`
+	Instructions string      `json:"instructions"`
+	Input        []chat.Item `json:"input"`
+	Draft        string      `json:"draft,omitempty"`
 }
 
 var validID = regexp.MustCompile(`^[A-Z2-7]{26,}$`)
@@ -41,6 +41,11 @@ func Load(dir, id string) (State, error) {
 	}
 	if err := json.Unmarshal(data, &state); err != nil {
 		return state, err
+	}
+	if state.Input == nil {
+		if err := loadLegacy(data, &state); err != nil {
+			return state, err
+		}
 	}
 	if state.Model == "" {
 		return state, fmt.Errorf("session %q has no model", id)
@@ -79,4 +84,42 @@ func Save(dir, id string, state State) (string, error) {
 		return "", err
 	}
 	return id, nil
+}
+
+// loadLegacy migrates sessions written before history used Responses items.
+func loadLegacy(data []byte, state *State) error {
+	var old struct {
+		System   string `json:"system"`
+		Messages []struct {
+			Role       chat.Role `json:"role"`
+			Content    string    `json:"content"`
+			ToolCallID string    `json:"tool_call_id"`
+			ToolCalls  []struct {
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(data, &old); err != nil {
+		return err
+	}
+	if state.Instructions == "" {
+		state.Instructions = old.System
+	}
+	for _, m := range old.Messages {
+		if m.Role == "tool" {
+			state.Input = append(state.Input, chat.ToolResult(m.ToolCallID, m.Content))
+			continue
+		}
+		if m.Content != "" || len(m.ToolCalls) == 0 {
+			state.Input = append(state.Input, chat.TextMessage(m.Role, m.Content))
+		}
+		for _, c := range m.ToolCalls {
+			state.Input = append(state.Input, (chat.FunctionCall{CallID: c.ID, Name: c.Function.Name, Arguments: c.Function.Arguments}).Item())
+		}
+	}
+	return nil
 }

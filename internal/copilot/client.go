@@ -143,13 +143,13 @@ const (
 	endpointResponses = "/responses"
 )
 
-// endpointFor picks the endpoint to use for a model: /chat/completions when
-// served, else /responses. Models not seen in Models default to chat.
+// endpointFor prefers /responses when advertised, falling back to
+// /chat/completions for completions-only and undiscovered models.
 func (c *Client) endpointFor(model string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	eps := c.endpoints[model]
-	if !contains(eps, endpointChat) && contains(eps, endpointResponses) {
+	if contains(eps, endpointResponses) {
 		return endpointResponses
 	}
 	return endpointChat
@@ -171,42 +171,40 @@ func errString(err error) string {
 	return err.Error()
 }
 
-type completionRequest struct {
-	Model    string         `json:"model"`
-	Messages []chat.Message `json:"messages"`
-	Tools    []chat.ToolDef `json:"tools,omitempty"`
-}
-
-type completionResponse struct {
-	Choices []struct {
-		Message      chat.Message `json:"message"`
-		FinishReason string       `json:"finish_reason"`
-	} `json:"choices"`
-	Usage chat.Usage `json:"usage"`
-}
-
-// Complete sends the conversation to the endpoint that serves the model.
+// Complete sends Responses-format history to the endpoint that serves the model.
 func (c *Client) Complete(ctx context.Context, req chat.Request) (chat.Response, error) {
-	if c.endpointFor(req.Model) == endpointResponses {
-		return c.completeResponses(ctx, req)
+	path := c.endpointFor(req.Model)
+	if req.Input == nil {
+		req.Input = []chat.Item{}
 	}
-	return c.completeChat(ctx, req)
-}
-
-func (c *Client) completeChat(ctx context.Context, req chat.Request) (chat.Response, error) {
-	msgs := make([]chat.Message, 0, len(req.Messages)+1)
-	if req.System != "" {
-		msgs = append(msgs, chat.Message{Role: chat.System, Content: req.System})
+	if path == endpointChat {
+		var out completionResponse
+		if err := c.infer(ctx, path, toCompletionRequest(req), &out); err != nil {
+			return chat.Response{}, err
+		}
+		return fromCompletionResponse(out)
 	}
-	msgs = append(msgs, req.Messages...)
-	body, err := json.Marshal(completionRequest{Model: req.Model, Messages: msgs, Tools: req.Tools})
-	if err != nil {
+	var out chat.Response
+	if err := c.infer(ctx, path, req, &out); err != nil {
 		return chat.Response{}, err
 	}
+	if out.Error != nil {
+		return chat.Response{}, fmt.Errorf("responses: %s", out.Error.Message)
+	}
+	if len(out.Output) == 0 && (out.Status == "" || out.Status == "completed") {
+		return chat.Response{}, errors.New("responses: no output in response")
+	}
+	return out, nil
+}
 
-	c.Log.Log("model_request", map[string]any{"path": endpointChat, "body": json.RawMessage(body)})
+func (c *Client) infer(ctx context.Context, path string, input, output any) error {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	c.Log.Log("model_request", map[string]any{"path": path, "body": json.RawMessage(body)})
 	start := time.Now()
-	status, data, err := c.do(ctx, http.MethodPost, endpointChat, body)
+	status, data, err := c.do(ctx, http.MethodPost, path, body)
 	c.Log.Log("model_response", map[string]any{
 		"status":      status,
 		"duration_ms": time.Since(start).Milliseconds(),
@@ -214,19 +212,13 @@ func (c *Client) completeChat(ctx context.Context, req chat.Request) (chat.Respo
 		"error":       errString(err),
 	})
 	if err != nil {
-		return chat.Response{}, err
+		return err
 	}
 	if status != http.StatusOK {
-		return chat.Response{}, fmt.Errorf("chat completion: %d: %s", status, strings.TrimSpace(string(data)))
+		return fmt.Errorf("%s: %d: %s", path, status, strings.TrimSpace(string(data)))
 	}
-	var out completionResponse
-	if err := json.Unmarshal(data, &out); err != nil {
-		return chat.Response{}, fmt.Errorf("chat completion: %w", err)
+	if err := json.Unmarshal(data, output); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	if len(out.Choices) == 0 {
-		return chat.Response{}, errors.New("chat completion: no choices in response")
-	}
-	ch := out.Choices[0]
-	ch.Message.Role = chat.Assistant
-	return chat.Response{Message: ch.Message, FinishReason: ch.FinishReason, Usage: out.Usage}, nil
+	return nil
 }

@@ -46,8 +46,8 @@ func TestRunBashTruncatesKeepingTail(t *testing.T) {
 }
 
 func TestExecuteValidatesCall(t *testing.T) {
-	call := func(name, args string) chat.ToolCall {
-		return chat.ToolCall{Function: chat.Call{Name: name, Arguments: args}}
+	call := func(name, args string) chat.FunctionCall {
+		return chat.FunctionCall{Name: name, Arguments: args}
 	}
 	if got := Execute(context.Background(), call("nope", "{}")); !strings.Contains(got, "unknown tool") {
 		t.Errorf("got %q", got)

@@ -12,11 +12,11 @@ import (
 func TestSaveAndResume(t *testing.T) {
 	dir := t.TempDir()
 	state := State{
-		Model: "m2", System: "edited system", Draft: "next question",
-		Messages: []chat.Message{
-			{Role: chat.User, Content: "edited prompt"},
-			{Role: chat.Assistant, ToolCalls: []chat.ToolCall{{ID: "c1"}}},
-			{Role: chat.Tool, ToolCallID: "c1", Content: "output"},
+		Model: "m2", Instructions: "edited system", Draft: "next question",
+		Input: []chat.Item{
+			chat.TextMessage(chat.User, "edited prompt"),
+			(chat.FunctionCall{CallID: "c1"}).Item(),
+			chat.ToolResult("c1", "output"),
 		},
 	}
 	id, err := Save(dir, "", state)
@@ -50,5 +50,33 @@ func TestLoadRejectsInvalidOrMissingID(t *testing.T) {
 		if _, err := Load(dir, id); err == nil {
 			t.Errorf("Load(%q) succeeded", id)
 		}
+	}
+}
+
+func TestLoadLegacySession(t *testing.T) {
+	dir := t.TempDir()
+	const id = "AAAAAAAAAAAAAAAAAAAAAAAAAA"
+	const data = `{"model":"m","system":"sys","draft":"next","messages":[
+		{"role":"user","content":"go"},
+		{"role":"assistant","content":"checking","tool_calls":[
+			{"id":"c1","type":"function","function":{"name":"bash","arguments":"{}"}},
+			{"id":"c2","type":"function","function":{"name":"bash","arguments":"{}"}}
+		]},
+		{"role":"tool","tool_call_id":"c1","content":""}
+	]}`
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "m" || got.Instructions != "sys" || got.Draft != "next" || len(got.Input) != 5 ||
+		got.Input[1].Text() != "checking" || got.Input[2].CallID != "c1" || got.Input[4].CallID != "c1" ||
+		string(got.Input[4].Output) != `""` {
+		t.Fatalf("migrated session = %+v", got)
+	}
+	if pending := chat.Pending(got.Input); len(pending) != 1 || pending[0].CallID != "c2" {
+		t.Fatalf("pending after migration = %+v", pending)
 	}
 }

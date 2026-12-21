@@ -1,4 +1,4 @@
-// Package chat holds the provider-independent types used to talk to a model.
+// Package chat holds the Responses-format types used by the harness.
 package chat
 
 import (
@@ -12,59 +12,186 @@ type Role string
 
 const (
 	System    Role = "system"
+	Developer Role = "developer"
 	User      Role = "user"
 	Assistant Role = "assistant"
-	Tool      Role = "tool"
 )
 
-// ToolCall is a model's request to run a tool.
-type ToolCall struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Function Call   `json:"function"`
+const (
+	Message            = "message"
+	FunctionCallItem   = "function_call"
+	FunctionCallOutput = "function_call_output"
+)
+
+// Item is a Responses input or output item. Fields not used by the harness
+// (such as item IDs and encrypted reasoning) are preserved for replay.
+type Item struct {
+	Type      string          `json:"type"`
+	Role      Role            `json:"role,omitempty"`
+	Content   json.RawMessage `json:"content,omitempty"`
+	CallID    string          `json:"call_id,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Arguments *string         `json:"arguments,omitempty"`
+	Output    json.RawMessage `json:"output,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	extra     map[string]json.RawMessage
 }
 
-type Call struct {
+func (i *Item) UnmarshalJSON(data []byte) error {
+	type fields Item
+	var known fields
+	if err := json.Unmarshal(data, &known); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &known.extra); err != nil {
+		return err
+	}
+	for _, key := range []string{"type", "role", "content", "call_id", "name", "arguments", "output", "status"} {
+		delete(known.extra, key)
+	}
+	if len(known.extra) == 0 {
+		known.extra = nil
+	}
+	*i = Item(known)
+	return nil
+}
+
+func (i Item) MarshalJSON() ([]byte, error) {
+	type fields Item
+	data, err := json.Marshal(fields(i))
+	if err != nil || len(i.extra) == 0 {
+		return data, err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, err
+	}
+	for key, value := range i.extra {
+		all[key] = value
+	}
+	return json.Marshal(all)
+}
+
+func textJSON(text string) json.RawMessage {
+	data, _ := json.Marshal(text) // A string always marshals successfully.
+	return data
+}
+
+// TextMessage constructs a new message using the Responses easy-input shape.
+func TextMessage(role Role, text string) Item {
+	return Item{Type: Message, Role: role, Content: textJSON(text)}
+}
+
+// AssistantMessage constructs output text and refusal parts for a translated reply.
+func AssistantMessage(text *string, refusal, status string) Item {
+	parts := make([]map[string]any, 0, 2)
+	if text != nil {
+		parts = append(parts, map[string]any{"type": "output_text", "text": *text, "annotations": []any{}})
+	}
+	if refusal != "" {
+		parts = append(parts, map[string]any{"type": "refusal", "refusal": refusal})
+	}
+	content, _ := json.Marshal(parts)
+	return Item{Type: Message, Role: Assistant, Content: content, Status: status}
+}
+
+func ToolResult(id, output string) Item {
+	return Item{Type: FunctionCallOutput, CallID: id, Output: textJSON(output)}
+}
+
+// Text extracts the renderable text without changing the original content parts.
+func (i Item) Text() string {
+	switch i.Type {
+	case FunctionCallOutput:
+		return contentText(i.Output)
+	case Message:
+		return contentText(i.Content)
+	default:
+		return ""
+	}
+}
+
+func contentText(content json.RawMessage) string {
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return text
+	}
+	var parts []struct {
+		Type    string `json:"type"`
+		Text    string `json:"text"`
+		Refusal string `json:"refusal"`
+	}
+	if json.Unmarshal(content, &parts) != nil {
+		return ""
+	}
+	var out strings.Builder
+	for _, part := range parts {
+		switch part.Type {
+		case "input_text", "output_text":
+			out.WriteString(part.Text)
+		case "refusal":
+			out.WriteString(part.Refusal)
+		}
+	}
+	return out.String()
+}
+
+type FunctionCall struct {
+	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
 
-type Message struct {
-	Role       Role       `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+func (c FunctionCall) Item() Item {
+	return Item{Type: FunctionCallItem, CallID: c.CallID, Name: c.Name, Arguments: &c.Arguments}
 }
 
-// ToolDef describes a tool the model may call.
+func (i Item) Call() FunctionCall {
+	call := FunctionCall{CallID: i.CallID, Name: i.Name}
+	if i.Arguments != nil {
+		call.Arguments = *i.Arguments
+	}
+	return call
+}
+
 type ToolDef struct {
-	Type     string      `json:"type"`
-	Function FunctionDef `json:"function"`
-}
-
-type FunctionDef struct {
+	Type        string          `json:"type"`
 	Name        string          `json:"name"`
-	Description string          `json:"description"`
+	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters"`
+	Strict      bool            `json:"strict"`
 }
 
 type Request struct {
-	Model    string
-	System   string
-	Messages []Message
-	Tools    []ToolDef
+	Model        string    `json:"model"`
+	Instructions string    `json:"instructions,omitempty"`
+	Input        []Item    `json:"input"`
+	Tools        []ToolDef `json:"tools,omitempty"`
+	Store        bool      `json:"store"`
+	Include      []string  `json:"include,omitempty"`
 }
 
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	TotalTokens  int `json:"total_tokens"`
+}
+
+type IncompleteDetails struct {
+	Reason string `json:"reason"`
+}
+
+type ResponseError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 type Response struct {
-	Message      Message
-	FinishReason string
-	Usage        Usage
+	Output            []Item             `json:"output"`
+	Status            string             `json:"status"`
+	Error             *ResponseError     `json:"error"`
+	IncompleteDetails *IncompleteDetails `json:"incomplete_details"`
+	Usage             Usage              `json:"usage"`
 }
 
 type Model struct {
@@ -83,43 +210,42 @@ type Provider interface {
 	Complete(ctx context.Context, req Request) (Response, error)
 }
 
-// Pending returns the tool calls of the last assistant message that have no
-// tool result yet.
-func Pending(msgs []Message) []ToolCall {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if m.Role == Tool {
-			continue
+// Pending returns unanswered calls from the current turn, in input order.
+func Pending(items []Item) []FunctionCall {
+	start := len(items)
+	for start > 0 {
+		i := items[start-1]
+		if i.Type == Message && i.Role != Assistant {
+			break
 		}
-		if m.Role != Assistant {
-			return nil
-		}
-		answered := map[string]bool{}
-		for _, r := range msgs[i+1:] {
-			answered[r.ToolCallID] = true
-		}
-		var out []ToolCall
-		for _, tc := range m.ToolCalls {
-			if !answered[tc.ID] {
-				out = append(out, tc)
-			}
-		}
-		return out
+		start--
 	}
-	return nil
+	answered := make(map[string]bool)
+	for _, i := range items[start:] {
+		if i.Type == FunctionCallOutput {
+			answered[i.CallID] = true
+		}
+	}
+	var pending []FunctionCall
+	for _, i := range items[start:] {
+		if i.Type == FunctionCallItem && (i.Status == "" || i.Status == "completed") && !answered[i.CallID] {
+			pending = append(pending, i.Call())
+		}
+	}
+	return pending
 }
 
-// Describe renders a tool call for a human.
-func (tc ToolCall) Describe() string {
-	if tc.Function.Name == BashTool {
+// Describe renders a function call for a human.
+func (c FunctionCall) Describe() string {
+	if c.Name == BashTool {
 		var args struct {
 			Command string `json:"command"`
 		}
-		if json.Unmarshal([]byte(tc.Function.Arguments), &args) == nil && args.Command != "" {
+		if json.Unmarshal([]byte(c.Arguments), &args) == nil && args.Command != "" {
 			return args.Command
 		}
 	}
-	return fmt.Sprintf("%s(%s)", tc.Function.Name, strings.TrimSpace(tc.Function.Arguments))
+	return fmt.Sprintf("%s(%s)", c.Name, strings.TrimSpace(c.Arguments))
 }
 
 // BashTool is the name of the only tool: it runs a bash command.
@@ -129,14 +255,13 @@ const BashTool = "bash"
 func BashToolDef() ToolDef {
 	return ToolDef{
 		Type: "function",
-		Function: FunctionDef{
-			Name: BashTool,
-			Description: "Run a bash command in the working directory and return its combined stdout and stderr " +
-				"followed by the exit code. Each call is a fresh shell, so state such as cd or exported variables " +
-				"does not persist between calls. Long output is truncated and commands are killed after a timeout. " +
-				"For writing python scripts, use uv (for example `uv run script.py`, or declare dependencies with " +
-				"`uv run --with <package> script.py` or inline script metadata) instead of pip or bare python.",
-			Parameters: json.RawMessage(`{
+		Name: BashTool,
+		Description: "Run a bash command in the working directory and return its combined stdout and stderr " +
+			"followed by the exit code. Each call is a fresh shell, so state such as cd or exported variables " +
+			"does not persist between calls. Long output is truncated and commands are killed after a timeout. " +
+			"For writing python scripts, use uv (for example `uv run script.py`, or declare dependencies with " +
+			"`uv run --with <package> script.py` or inline script metadata) instead of pip or bare python.",
+		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
     "command": {
@@ -146,6 +271,5 @@ func BashToolDef() ToolDef {
   },
   "required": ["command"]
 }`),
-		},
 	}
 }

@@ -24,14 +24,14 @@ const (
 
 // Execute runs a tool call and returns the text to send back to the model.
 // Failures are reported in the text so the model can react to them.
-func Execute(ctx context.Context, tc chat.ToolCall) string {
-	if tc.Function.Name != chat.BashTool {
-		return fmt.Sprintf("error: unknown tool %q", tc.Function.Name)
+func Execute(ctx context.Context, tc chat.FunctionCall) string {
+	if tc.Name != chat.BashTool {
+		return fmt.Sprintf("error: unknown tool %q", tc.Name)
 	}
 	var args struct {
 		Command string `json:"command"`
 	}
-	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil || strings.TrimSpace(args.Command) == "" {
+	if err := json.Unmarshal([]byte(tc.Arguments), &args); err != nil || strings.TrimSpace(args.Command) == "" {
 		return `error: expected arguments {"command": "<bash command>"}`
 	}
 	return RunBash(ctx, args.Command, Timeout)
