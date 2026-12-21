@@ -37,7 +37,7 @@ func run(m *model, cmd tea.Cmd) {
 		msg := cmd()
 		switch msg := msg.(type) {
 		case tea.BatchMsg:
-			// send batches the request first and the UI-only timer second.
+			// Model and tool calls batch the work first and the UI-only timer second.
 			cmd = msg[0]
 		case completionMsg, toolResultMsg:
 			_, cmd = m.Update(msg)
@@ -69,8 +69,10 @@ func (s *scriptedProvider) Complete(ctx context.Context, req chat.Request) (chat
 	return r, nil
 }
 
-func TestAgentsInRequestsOnly(t *testing.T) {
-	const agents = "# Project rules\n\n- Run tests.\n"
+func TestAgentsInRequestsAndTranscript(t *testing.T) {
+	const agents = "# Project rules\n\n- Run tests.\n- Show `</section>` & `<example>`.\n"
+	const section = `<section-agent-md>` + "\n" +
+		"# Project rules\n\n- Run tests.\n- Show `</section>` & `<example>`.\n</section-agent-md>"
 	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "reply")}}}
 	m := newPicked(fp, "sys")
 	m.cfg.Agents = agents
@@ -81,13 +83,19 @@ func TestAgentsInRequestsOnly(t *testing.T) {
 	}
 	for i, req := range fp.reqs {
 		if req.Instructions != "sys" || len(req.Input) != 2+2*i ||
-			req.Input[0].Type != chat.Message || req.Input[0].Role != chat.Developer || req.Input[0].Text() != agents ||
+			req.Input[0].Type != chat.Message || req.Input[0].Role != chat.Developer || req.Input[0].Text() != section ||
 			req.Input[1].Role != chat.User || req.Input[1].Text() != "first question" {
 			t.Errorf("unexpected request %d: %+v", i, req)
 		}
 	}
-	if strings.Contains(m.vp.GetContent(), "Project rules") {
-		t.Error(".AGENTS.md appears in the transcript")
+	transcript := m.vp.GetContent()
+	for _, want := range []string{"[developer · .AGENTS.md]", "# Project rules", "- Run tests.", "`</section>` & `<example>`"} {
+		if !strings.Contains(transcript, want) {
+			t.Errorf("transcript missing .AGENTS.md content %q", want)
+		}
+	}
+	if strings.Contains(transcript, "section-agent-md") {
+		t.Error("transcript should not show the request section wrapper")
 	}
 	state := m.Session()
 	if state.Instructions != "sys" || len(state.Input) != 4 || state.Input[0].Role != chat.User {
@@ -714,6 +722,35 @@ func TestModelWaitCounter(t *testing.T) {
 	m.cancel()
 }
 
+func TestBashWaitCounter(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "system")
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello"}`}
+	_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{call.Item()}}})
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatal("a bash call should schedule tool execution and a wait tick")
+	}
+	if got := m.View().Content; !strings.Contains(got, "running bash · 0s (esc to cancel)") {
+		t.Errorf("initial bash counter missing: %q", got)
+	}
+	m.waitStarted = time.Now().Add(-5 * time.Second)
+	tick := waitTickMsg{started: m.waitStarted}
+	if _, next := m.Update(tick); next == nil {
+		t.Error("an active bash tick should schedule another tick")
+	}
+	if got := m.View().Content; !strings.Contains(got, "running bash · 5s") {
+		t.Errorf("elapsed bash counter missing: %q", got)
+	}
+	_, next := m.Update(batch[0]())
+	if got := m.View().Content; strings.Contains(got, "running bash") || !strings.Contains(got, "waiting for m1 · 0s") {
+		t.Errorf("bash counter should be replaced by a fresh model counter: %q", got)
+	}
+	if _, tickCmd := m.Update(tick); tickCmd != nil {
+		t.Error("a stale bash tick should not affect the model timer")
+	}
+	run(m, next)
+}
+
 func TestClearStartsNewSessionAndOpensModelPicker(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "system")
 	m.msgs = []chat.Item{chat.TextMessage(chat.User, "old conversation")}
@@ -730,5 +767,53 @@ func TestClearStartsNewSessionAndOpensModelPicker(t *testing.T) {
 	}
 	if m.system != "system" {
 		t.Fatalf("clear changed system message: %q", m.system)
+	}
+}
+
+func TestToolSummaryIsAsynchronousAndDisplayOnly(t *testing.T) {
+	const title = "Prints a greeting."
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello"}`}
+	fp := &fakeProvider{}
+	m := newPicked(fp, "sys")
+	m.cfg.SummarizeTool = func(got chat.FunctionCall) string {
+		if got != call {
+			t.Errorf("summarized %+v; want %+v", got, call)
+		}
+		return title
+	}
+	_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{call.Item()}}})
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatal("tool execution and summarization should be scheduled independently")
+	}
+	if got := m.vp.GetContent(); !strings.Contains(got, "tool call (bash)") || strings.Contains(got, title) {
+		t.Fatalf("expected the original title before the summary arrives: %q", got)
+	}
+	toolBatch, ok := batch[0]().(tea.BatchMsg)
+	if !ok || len(toolBatch) != 2 {
+		t.Fatal("tool execution should be scheduled with a wait tick")
+	}
+	result, ok := toolBatch[0]().(toolResultMsg)
+	if !ok || !strings.Contains(result.output, "hello") {
+		t.Fatalf("first command did not execute the tool: %+v", result)
+	}
+	m.msgs = append(m.msgs, chat.ToolResult(result.callID, result.output))
+	m.Update(batch[1]())
+	if got := m.vp.GetContent(); !strings.Contains(got, "tool call (bash) — "+title) || strings.Contains(got, "echo hello") || strings.Count(got, title) != 1 {
+		t.Fatalf("expected the summary only in the collapsed call title: %q", got)
+	}
+	press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace)
+	if got := m.vp.GetContent(); strings.Contains(got, title) || !strings.Contains(got, "echo hello") {
+		t.Fatalf("expected the original arguments in the expanded call: %q", got)
+	}
+	run(m, m.send())
+	data, err := json.Marshal(fp.reqs[0])
+	if err != nil || strings.Contains(string(data), title) {
+		t.Fatalf("summary leaked into provider request: %s (%v)", data, err)
+	}
+	state := m.Session()
+	restored := New(Config{Resume: &state, SummarizeTool: m.cfg.SummarizeTool}).(*model)
+	if restored.msgs[0].Summary != title || restored.summarizeTools(restored.msgs) != nil {
+		t.Fatal("expected the saved summary to be restored without another request")
 	}
 }

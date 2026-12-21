@@ -13,6 +13,7 @@ func TestSaveAndResume(t *testing.T) {
 	dir := t.TempDir()
 	state := State{
 		Model: "m2", Instructions: "edited system", Draft: "next question",
+		InputSummaries: map[int]string{1: "Lists project files."},
 		Input: []chat.Item{
 			chat.TextMessage(chat.User, "edited prompt"),
 			(chat.FunctionCall{CallID: "c1"}).Item(),

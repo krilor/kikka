@@ -36,6 +36,22 @@ proxy *args:
     #!/usr/bin/env bash
     exec ./proxy.sh "$@"
 
+llama:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    llama serve \
+        -hf unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M \
+        -t $(nproc) \
+        -ngl 99 \
+        -fa on \
+        -ctk q4_0 -ctv q4_0 \
+        -c 4096 \
+        -b 2048 -ub 1024 \
+        --reasoning off \
+        --host 127.0.0.1 \
+        --port 9931
+
+
 # start the sandbox
 sandkasse:
     ./sandbox.sh --proxy 3128 .

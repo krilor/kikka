@@ -6,7 +6,7 @@ around the basics of AI/agentic engineering.
 The harness..
 
 * is written in go
-* has one inference provider Github (copilot)
+* uses GitHub Copilot for chat and optionally local llama for tool call titles
 * is a tui based on libs from [charm.land](https://charm.land/)
 * is minimal
 * logs all model and tool calls for inspection
@@ -62,7 +62,21 @@ in the composer before submission; for assistant replies and tool call rows,
 it is the model request time. Tool results show how long the command ran.
 Assistant text starts expanded;
 tool calls and results start collapsed. When an assistant reply includes both
-text and tool calls, each appears on its own row. From an empty composer,
+text and tool calls, each appears on its own row. Local summaries for
+collapsed tool call titles are off by default. To enable them, start `just llama`
+in a separate terminal and launch Kikka with an explicit port forward and model:
+
+```sh
+./sandbox.sh --proxy 3128 --port 9931 . -- go run ./cmd/kikka \
+  --summary-model=unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M
+```
+
+Only the tool name and a bounded excerpt of its arguments go to llama at
+`127.0.0.1:9931`, not the conversation or tool output. Summaries are
+display-only: they never delay tool execution or go to Copilot. If a summary
+request fails or times out after 60 seconds, the original title stays.
+
+From an empty composer,
 press ↑ to select the newest row, then use ↑/↓ to browse or Page Up /
 Page Down to move a page at a time. Space toggles the selected assistant or
 tool message, `dd` deletes
@@ -90,14 +104,18 @@ and `/retry`.
 
 At startup, Kikka reads `.AGENTS.md` from the current working directory, if
 present. It sends non-blank contents as a separate `developer` message before
-the conversation history on every model request, without changing `/system`
-or saving the file contents in the session. Restart Kikka to pick up edits.
+the conversation history on every model request. The file is wrapped in a
+`<section-agent-md>` tag. The transcript shows the original contents under a
+`[developer · .AGENTS.md]` heading; this is not an editable conversation row,
+and the contents are not saved in the session. It does not change `/system`.
+Restart Kikka to pick up edits.
 Only launch Kikka in directories whose `.AGENTS.md` you trust: the model can
 act on those instructions using the automatically executed `bash` tool.
 
-On exit, Kikka saves the conversation and its timings, selected model, system
-message, and any unsent message in the composer. Older rows without recorded
-timings are shown without them. It prints a command such as `kikka --resume ID`
+On exit, Kikka saves the conversation, its timings and tool summaries, the
+selected model, system message, and any unsent message in the composer. Older
+rows without recorded timings are shown without them. It prints a command such
+as `kikka --resume ID`
 (or `just run --resume ID` if started with `just run`). Run it from the same
 working directory to continue. Sessions live in `$XDG_STATE_HOME/kikka/sessions`
 (default `~/.local/state/kikka/sessions`). Pending tool calls do not run on
@@ -142,7 +160,8 @@ reachable at the same loopback address and port inside the sandbox. Without
 `--proxy PORT` forwards that port and configures HTTP and HTTPS clients in the
 sandbox to use `http://127.0.0.1:PORT`. You don't need a separate `--port` for
 the proxy. Without `--proxy`, the launcher leaves proxy settings untouched.
-`just run` and `just sandkasse` use `--proxy 3128` for mitmproxy.
+`just run` and `just sandkasse` forward only `--proxy 3128` for mitmproxy.
+The llama port is forwarded only when explicitly requested.
 
 ### Mitmproxy
 

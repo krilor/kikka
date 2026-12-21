@@ -43,6 +43,7 @@ type Item struct {
 	Output    json.RawMessage `json:"output,omitempty"`
 	Status    string          `json:"status,omitempty"`
 	Timing    Timing          `json:"-"` // Never sent to the provider.
+	Summary   string          `json:"-"` // Display-only tool call title.
 	extra     map[string]json.RawMessage
 }
 

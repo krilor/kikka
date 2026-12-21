@@ -36,16 +36,18 @@ func TestLoadAgents(t *testing.T) {
 
 func TestResumeCommand(t *testing.T) {
 	for _, tt := range []struct {
-		executable, launcher, want string
-		noSandbox                  bool
+		executable, launcher, summaryModel, want string
+		noSandbox                                bool
 	}{
-		{"./kikka", "", "./kikka --resume ID", false},
-		{"/tmp/go-build/exe/kikka", "just", "just run --resume ID", false},
-		{"./it's kikka", "", `'./it'"'"'s kikka' --resume ID`, false},
-		{"./kikka", "", "./kikka --resume ID --no-sandbox", true},
+		{"./kikka", "", "", "./kikka --resume ID", false},
+		{"/tmp/go-build/exe/kikka", "just", "", "just run --resume ID", false},
+		{"./it's kikka", "", "", `'./it'"'"'s kikka' --resume ID`, false},
+		{"./kikka", "", "", "./kikka --resume ID --no-sandbox", true},
+		{"/tmp/go-build/exe/kikka", "just", "local-model", "just run --resume ID --summary-model=local-model", false},
+		{"./kikka", "", "local model", "./kikka --resume ID --summary-model='local model'", false},
 	} {
-		if got := resumeCommand(tt.executable, tt.launcher, "ID", tt.noSandbox); got != tt.want {
-			t.Errorf("resumeCommand(%q, %q, ID, %t) = %q; want %q", tt.executable, tt.launcher, tt.noSandbox, got, tt.want)
+		if got := resumeCommand(tt.executable, tt.launcher, "ID", tt.noSandbox, tt.summaryModel); got != tt.want {
+			t.Errorf("resumeCommand(%q, %q, ID, %t, %q) = %q; want %q", tt.executable, tt.launcher, tt.noSandbox, tt.summaryModel, got, tt.want)
 		}
 	}
 }
