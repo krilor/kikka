@@ -153,6 +153,7 @@ bwrap --die-with-parent \
     --ro-bind-try /opt /opt \
     --dev-bind /dev/null /dev/null \
     --dev-bind /dev/urandom /dev/urandom \
+    --dev-bind /dev/zero /dev/zero \
     --ro-bind-try "$HOME/.local" "$HOME/.local" \
     --ro-bind-try "$HOME/go/pkg/mod" "$HOME/go/pkg/mod" \
     --bind-try "$HOME/.cache" "$HOME/.cache" \

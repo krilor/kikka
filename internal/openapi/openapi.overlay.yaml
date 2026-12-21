@@ -1,0 +1,12 @@
+---
+overlay: 1.0.0
+info:
+  title: Go model names
+  version: 1.0.0
+actions:
+  - target: '$.components.schemas.model'
+    update:
+      x-go-name: ImageModel
+  - target: '$.components.schemas.CreateAgentEnvironmentParams'
+    update:
+      x-go-name: CreateAgentEnvironmentRequest

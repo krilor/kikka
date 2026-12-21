@@ -36,5 +36,20 @@ proxy *args:
     #!/usr/bin/env bash
     exec ./proxy.sh "$@"
 
+# start the sandbox
 sandkasse:
     ./sandbox.sh --proxy 3128 .
+
+# update vendored external dependencies
+sync:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p './internal/openapi'
+    curl https://raw.githubusercontent.com/openai/openai-openapi/refs/heads/main/openapi.yaml -o "./internal/openapi/openapi.yaml"
+
+gen:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    oapi-codegen -generate types -o ./internal/openapi/models.gen.go \
+        -config ./internal/openapi/oapi-codegen.yaml \
+        ./internal/openapi/openapi.yaml

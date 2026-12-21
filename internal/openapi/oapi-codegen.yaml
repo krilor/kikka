@@ -1,0 +1,11 @@
+---
+package: openai
+generate:
+  models: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  overlay:
+    path: ./internal/openapi/openapi.overlay.yaml
+    strict: true
+compatibility:
+  schema-merging-behavior: v3
