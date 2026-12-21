@@ -235,3 +235,40 @@ func TestAssistantMarkdownFallsBackWhenStyleIsUnavailable(t *testing.T) {
 		t.Errorf("transcript missing raw reply: %q", got)
 	}
 }
+
+func TestSlashCommandPaletteFuzzySearchAndRun(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "")
+	m.searching = true
+	m.searchQuery = "hlp"
+	matches := m.matchingSlashCommands()
+	if len(matches) != 1 || matches[0].name != "/help" {
+		t.Fatalf("fuzzy slash command matches = %+v", matches)
+	}
+	if got := m.paletteView(); !strings.Contains(got, "/help") || !strings.Contains(got, "Show command help") {
+		t.Fatalf("palette should show command and description: %q", got)
+	}
+	m.searchCursor = 0
+	_, cmd := m.paletteKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil || m.searching || !strings.Contains(strings.Join(m.notes, "\n"), helpText) {
+		t.Fatalf("selecting /help should execute the command; searching=%v notes=%v", m.searching, m.notes)
+	}
+}
+
+func TestSlashCommandPalettePrefillsArguments(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "")
+	if cmd := m.chooseSlashCommand(slashCommand{name: "/edit"}); cmd != nil {
+		t.Fatal("argument-taking command should not run immediately")
+	}
+	if m.ta.Value() != "/edit " {
+		t.Fatalf("editor = %q, want command prefix", m.ta.Value())
+	}
+}
+
+func TestFuzzyScoreAllowsOutOfOrderCharacters(t *testing.T) {
+	if _, ok := fuzzyScore("gtt", "go test ./..."); !ok {
+		t.Fatal("expected subsequence match")
+	}
+	if _, ok := fuzzyScore("xyz", "go test ./..."); ok {
+		t.Fatal("unexpected match")
+	}
+}

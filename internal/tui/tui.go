@@ -28,7 +28,7 @@ const helpText = `commands:
   /model [id]     list models, or switch model
   /log            show the log file path
   /quit           exit
-Enter sends, ctrl+j inserts a newline, esc cancels a running request or
+Enter sends, ctrl+j inserts a newline, ctrl+r opens the slash-command palette, esc cancels a running request or
 command, pgup/pgdn scroll. The model's bash commands run automatically. Start a message with // to send a literal leading slash.`
 
 // Config is what the TUI needs to run.
@@ -62,6 +62,22 @@ type modelsMsg struct {
 	err    error
 }
 
+type slashCommand struct {
+	name        string
+	description string
+}
+
+var slashCommands = []slashCommand{
+	{"/help", "Show command help"},
+	{"/system", "Show or edit the system message"},
+	{"/edit", "Edit a message by its number"},
+	{"/undo", "Remove the last message"},
+	{"/retry", "Ask the model again or run pending tool calls"},
+	{"/model", "List or switch models"},
+	{"/log", "Show the log file path"},
+	{"/quit", "Exit kikka"},
+}
+
 type model struct {
 	cfg Config
 
@@ -70,6 +86,10 @@ type model struct {
 	msgs    []chat.Message
 	models  []chat.Model
 	notes   []string
+
+	searching    bool
+	searchQuery  string
+	searchCursor int
 
 	edit    editTarget
 	editIdx int
@@ -179,10 +199,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.advance()
 
 	case tea.KeyPressMsg:
+		if m.searching {
+			return m.paletteKey(msg)
+		}
 		if m.picking {
 			return m.pick(msg.String())
 		}
 		switch msg.String() {
+		case "ctrl+r":
+			if !m.busy {
+				m.searching, m.searchQuery, m.searchCursor = true, "", 0
+			}
+			return m, nil
 		case "ctrl+c":
 			if m.cancel != nil {
 				m.cancel()
@@ -215,6 +243,115 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.ta, cmd = m.ta.Update(msg)
 	cmds = append(cmds, cmd)
 	return m, tea.Batch(cmds...)
+}
+
+// fuzzyScore returns a subsequence score, favoring contiguous and early matches.
+func fuzzyScore(query, candidate string) (int, bool) {
+	q, c := []rune(strings.ToLower(query)), []rune(strings.ToLower(candidate))
+	if len(q) == 0 {
+		return 0, true
+	}
+	qi, score, previous := 0, 0, -2
+	for i, r := range c {
+		if qi < len(q) && r == q[qi] {
+			score += 10
+			if i == previous+1 {
+				score += 8
+			}
+			if i == 0 || c[i-1] == ' ' || c[i-1] == '/' {
+				score += 5
+			}
+			score -= i / 10
+			previous = i
+			qi++
+		}
+	}
+	return score, qi == len(q)
+}
+
+func (m *model) matchingSlashCommands() []slashCommand {
+	type match struct {
+		command slashCommand
+		score   int
+	}
+	matches := make([]match, 0, len(slashCommands))
+	for _, command := range slashCommands {
+		if score, ok := fuzzyScore(m.searchQuery, command.name); ok {
+			matches = append(matches, match{command, score})
+		}
+	}
+	slices.SortStableFunc(matches, func(a, b match) int { return b.score - a.score })
+	out := make([]slashCommand, len(matches))
+	for i := range matches {
+		out[i] = matches[i].command
+	}
+	return out
+}
+
+func (m *model) paletteKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.searching = false
+	case "ctrl+c":
+		m.searching = false
+		return m, tea.Quit
+	case "up":
+		m.searchCursor = max(m.searchCursor-1, 0)
+	case "down":
+		m.searchCursor = min(m.searchCursor+1, max(len(m.matchingSlashCommands())-1, 0))
+	case "enter":
+		matches := m.matchingSlashCommands()
+		if len(matches) > 0 && m.searchCursor < len(matches) {
+			return m, m.chooseSlashCommand(matches[m.searchCursor])
+		}
+	case "backspace", "ctrl+h":
+		if len(m.searchQuery) > 0 {
+			runes := []rune(m.searchQuery)
+			m.searchQuery = string(runes[:len(runes)-1])
+			m.searchCursor = 0
+		}
+	default:
+		if msg.Text != "" {
+			m.searchQuery += msg.Text
+			m.searchCursor = 0
+		}
+	}
+	return m, nil
+}
+
+func (m *model) chooseSlashCommand(command slashCommand) tea.Cmd {
+	m.searching = false
+	// These commands require a value; insert the command prefix for the user.
+	if command.name == "/edit" || command.name == "/model" {
+		m.ta.SetValue(command.name + " ")
+		m.ta.CursorEnd()
+		return nil
+	}
+	_, cmd := m.command(command.name)
+	return cmd
+}
+
+func (m *model) paletteView() string {
+	var b strings.Builder
+	b.WriteString(bold.Render("Slash commands") + "\n")
+	b.WriteString(dim.Render("Type to fuzzy-search · ↑/↓ select · enter run · esc cancel") + "\n\n")
+	b.WriteString("Search: " + m.searchQuery + "▏\n\n")
+	matches := m.matchingSlashCommands()
+	if len(matches) == 0 {
+		b.WriteString(dim.Render("No matching commands") + "\n")
+	} else {
+		rows := max(m.height-7, 1)
+		start := max(min(m.searchCursor-rows/2, len(matches)-rows), 0)
+		for i := start; i < min(start+rows, len(matches)); i++ {
+			line := matches[i].name + dim.Render("  "+matches[i].description)
+			if i == m.searchCursor {
+				b.WriteString(roleStyle[chat.User].Render("> "+matches[i].name) + dim.Render("  "+matches[i].description) + "\n")
+			} else {
+				b.WriteString("  " + line + "\n")
+			}
+		}
+	}
+	return b.String()
 }
 
 // pick handles a key press in the model picker.
@@ -520,6 +657,11 @@ func (m *model) status() string {
 }
 
 func (m *model) View() tea.View {
+	if m.searching {
+		v := tea.NewView(m.paletteView())
+		v.AltScreen = true
+		return v
+	}
 	if m.picking {
 		v := tea.NewView(m.pickerView())
 		v.AltScreen = true
@@ -529,7 +671,7 @@ func (m *model) View() tea.View {
 	if m.cfg.Log != nil {
 		header += dim.Render(" · log " + m.cfg.Log.Path())
 	}
-	help := dim.Render("enter send · ctrl+j newline · pgup/pgdn scroll · /help · ctrl+c quit")
+	help := dim.Render("enter send · ctrl+j newline · ctrl+r commands · pgup/pgdn scroll · /help · ctrl+c quit")
 	status := roleStyle[chat.Tool].Render(m.status())
 
 	v := tea.NewView(strings.Join([]string{
