@@ -32,6 +32,11 @@ func run() (err error) {
 	resume := flag.String("resume", "", "resume a saved session by ID")
 	flag.Parse()
 
+	agents, err := loadAgents(".")
+	if err != nil {
+		return err
+	}
+
 	sessionDir := filepath.Join(filepath.Dir(calllog.DefaultDir()), "sessions")
 	var saved *session.State
 	if *resume != "" {
@@ -57,6 +62,7 @@ func run() (err error) {
 		Log:      log,
 		Model:    *model,
 		System:   *system,
+		Agents:   agents,
 		Resume:   saved,
 	})).Run()
 	if m, ok := final.(interface{ Session() session.State }); ok {
@@ -72,6 +78,21 @@ func run() (err error) {
 		}
 	}
 	return err
+}
+
+func loadAgents(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, ".AGENTS.md"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load .AGENTS.md: %w", err)
+	}
+	text := string(data)
+	if strings.TrimSpace(text) == "" {
+		return "", nil
+	}
+	return text, nil
 }
 
 func resumeCommand(executable, launcher, id string) string {

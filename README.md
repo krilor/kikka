@@ -82,6 +82,13 @@ a tool call. Esc cancels a running request or command. Type `/help` for commands
 to edit the system message (`/system`), edit message text (`/edit N`), `/undo`
 and `/retry`.
 
+At startup, Kikka reads `.AGENTS.md` from the current working directory, if
+present. It sends non-blank contents as a separate `developer` message before
+the conversation history on every model request, without changing `/system`
+or saving the file contents in the session. Restart Kikka to pick up edits.
+Only launch Kikka in directories whose `.AGENTS.md` you trust: the model can
+act on those instructions using the automatically executed `bash` tool.
+
 On exit, Kikka saves the conversation and its timings, selected model, system
 message, and any unsent message in the composer. Older rows without recorded
 timings are shown without them. It prints a command such as `kikka --resume ID`

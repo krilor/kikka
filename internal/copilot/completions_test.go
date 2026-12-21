@@ -38,6 +38,21 @@ func TestToCompletionRequestGroupsParallelCalls(t *testing.T) {
 	}
 }
 
+func TestToCompletionRequestPreservesDeveloperMessage(t *testing.T) {
+	req := toCompletionRequest(chat.Request{
+		Instructions: "sys",
+		Input: []chat.Item{
+			chat.TextMessage(chat.Developer, "project rules"),
+			chat.TextMessage(chat.User, "question"),
+		},
+	})
+	msgs := req.Messages
+	if len(msgs) != 3 || msgs[0].Role != chat.System || msgs[1].Role != chat.Developer ||
+		*msgs[1].Content != "project rules" || msgs[2].Role != chat.User {
+		t.Fatalf("messages = %+v", msgs)
+	}
+}
+
 func TestFromCompletionResponseMapsIncompleteAndUsage(t *testing.T) {
 	var wire completionResponse
 	err := json.Unmarshal([]byte(`{"choices":[{"finish_reason":"length","message":{"content":"partial"}}],

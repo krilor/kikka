@@ -1,6 +1,38 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadAgents(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".AGENTS.md")
+	if got, err := loadAgents(dir); got != "" || err != nil {
+		t.Fatalf("missing file: got %q, %v", got, err)
+	}
+	for _, tc := range []struct{ contents, want string }{
+		{" \n\t", ""},
+		{"# Project rules\n\n- Run tests.\n", "# Project rules\n\n- Run tests.\n"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := loadAgents(dir); got != tc.want || err != nil {
+			t.Fatalf("got %q, %v; want %q, nil", got, err, tc.want)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadAgents(dir); err == nil {
+		t.Fatal("expected an error reading a directory as .AGENTS.md")
+	}
+}
 
 func TestResumeCommand(t *testing.T) {
 	for _, tt := range []struct{ executable, launcher, want string }{

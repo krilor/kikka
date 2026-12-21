@@ -282,3 +282,8 @@ func BashToolDef() ToolDef {
 }`),
 	}
 }
+
+// ToolDefinitions returns the tools exposed to the model by this harness.
+func ToolDefinitions() []ToolDef {
+	return []ToolDef{BashToolDef()}
+}

@@ -69,6 +69,32 @@ func (s *scriptedProvider) Complete(ctx context.Context, req chat.Request) (chat
 	return r, nil
 }
 
+func TestAgentsInRequestsOnly(t *testing.T) {
+	const agents = "# Project rules\n\n- Run tests.\n"
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "reply")}}}
+	m := newPicked(fp, "sys")
+	m.cfg.Agents = agents
+	typeAndEnter(t, m, "first question")
+	typeAndEnter(t, m, "second question")
+	if len(fp.reqs) != 2 {
+		t.Fatalf("got %d requests; want 2", len(fp.reqs))
+	}
+	for i, req := range fp.reqs {
+		if req.Instructions != "sys" || len(req.Input) != 2+2*i ||
+			req.Input[0].Type != chat.Message || req.Input[0].Role != chat.Developer || req.Input[0].Text() != agents ||
+			req.Input[1].Role != chat.User || req.Input[1].Text() != "first question" {
+			t.Errorf("unexpected request %d: %+v", i, req)
+		}
+	}
+	if strings.Contains(m.vp.GetContent(), "Project rules") {
+		t.Error(".AGENTS.md appears in the transcript")
+	}
+	state := m.Session()
+	if state.Instructions != "sys" || len(state.Input) != 4 || state.Input[0].Role != chat.User {
+		t.Errorf("unexpected session state: %+v", state)
+	}
+}
+
 func TestBashToolRunsAutomatically(t *testing.T) {
 	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello"}`}
 	sp := &scriptedProvider{replies: []chat.Response{
@@ -300,6 +326,23 @@ func TestSlashCommandPaletteFuzzySearchAndRun(t *testing.T) {
 	_, cmd := m.paletteKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd != nil || m.searching || !strings.Contains(strings.Join(m.notes, "\n"), helpText) {
 		t.Fatalf("selecting /help should execute the command; searching=%v notes=%v", m.searching, m.notes)
+	}
+}
+
+func TestToolsCommandShowsHarnessTools(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "")
+	_, cmd := m.command("/tools")
+	if cmd != nil {
+		t.Fatal("/tools should not start a command")
+	}
+	got := strings.Join(m.notes, "\n")
+	for _, want := range []string{"Tools available in this harness:", "bash (function)", "Run a bash command", "Parameters:", `"command"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("/tools output missing %q: %s", want, got)
+		}
+	}
+	if got := m.paletteView(); !strings.Contains(got, "/tools") || !strings.Contains(got, "Show tools available") {
+		t.Errorf("slash-command palette does not include /tools: %q", got)
 	}
 }
 

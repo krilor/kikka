@@ -3,6 +3,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 
 const helpText = `commands:
   /system [text]  show-and-edit the system message, or set it directly
+  /tools          show tools available in this harness
   /edit N         edit message N (the number in brackets)
   /undo           remove the last message
   /retry          ask the model again (or run pending tool calls)
@@ -45,6 +47,7 @@ type Config struct {
 	Log      *calllog.Logger
 	Model    string
 	System   string
+	Agents   string // Startup contents of .AGENTS.md, sent only in model requests.
 	Resume   *session.State
 }
 
@@ -84,6 +87,7 @@ type slashCommand struct {
 var slashCommands = []slashCommand{
 	{"/help", "Show command help"},
 	{"/system", "Show or edit the system message"},
+	{"/tools", "Show tools available in this harness"},
 	{"/edit", "Edit a message by its number"},
 	{"/undo", "Remove the last message"},
 	{"/retry", "Ask the model again or run pending tool calls"},
@@ -831,6 +835,8 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "/help":
 		m.note(helpText)
+	case "/tools":
+		m.note(formatTools(chat.ToolDefinitions()))
 	case "/log":
 		if m.cfg.Log == nil {
 			m.note("logging is disabled")
@@ -933,6 +939,32 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// formatTools describes the tools registered by the harness, including their input schema.
+func formatTools(defs []chat.ToolDef) string {
+	if len(defs) == 0 {
+		return "No tools are available in this harness."
+	}
+	var b strings.Builder
+	b.WriteString("Tools available in this harness:\n")
+	for i, def := range defs {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "%s (%s)\n%s\n", def.Name, def.Type, def.Description)
+		if len(def.Parameters) > 0 {
+			var schema any
+			if json.Unmarshal(def.Parameters, &schema) == nil {
+				if pretty, err := json.MarshalIndent(schema, "  ", "  "); err == nil {
+					b.WriteString("  Parameters:\n  ")
+					b.WriteString(strings.ReplaceAll(string(pretty), "\n", "\n  "))
+					b.WriteByte('\n')
+				}
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 // advance runs the next pending tool call, or asks the model when there is none.
 func (m *model) advance() tea.Cmd {
 	pending := chat.Pending(m.msgs)
@@ -965,8 +997,11 @@ func (m *model) send() tea.Cmd {
 		Model:        m.modelID,
 		Instructions: m.system,
 		Input:        slices.Clone(m.msgs),
-		Tools:        []chat.ToolDef{chat.BashToolDef()},
+		Tools:        chat.ToolDefinitions(),
 		Include:      []string{"reasoning.encrypted_content"},
+	}
+	if m.cfg.Agents != "" {
+		req.Input = slices.Insert(req.Input, 0, chat.TextMessage(chat.Developer, m.cfg.Agents))
 	}
 	return tea.Batch(func() tea.Msg {
 		start := time.Now()
