@@ -37,14 +37,25 @@ func (l *Logger) Close() error { return l.f.Close() }
 // Log appends one event. data is serialized as JSON; a json.RawMessage is
 // embedded as is. A nil Logger discards events.
 func (l *Logger) Log(kind string, data any) {
+	l.log(time.Now(), kind, data, nil)
+}
+
+// LogTimed appends an event with its completion time and elapsed milliseconds.
+func (l *Logger) LogTimed(at time.Time, elapsed time.Duration, kind string, data any) {
+	ms := elapsed.Milliseconds()
+	l.log(at, kind, data, &ms)
+}
+
+func (l *Logger) log(at time.Time, kind string, data any, elapsed *int64) {
 	if l == nil {
 		return
 	}
 	line, err := json.Marshal(struct {
-		Time time.Time `json:"time"`
-		Kind string    `json:"kind"`
-		Data any       `json:"data"`
-	}{time.Now().UTC(), kind, data})
+		Time       time.Time `json:"time"`
+		Kind       string    `json:"kind"`
+		Data       any       `json:"data"`
+		DurationMS *int64    `json:"duration_ms,omitempty"`
+	}{at.UTC(), kind, data, elapsed})
 	if err != nil {
 		line, _ = json.Marshal(map[string]string{"kind": "log_error", "error": err.Error()})
 	}

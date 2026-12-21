@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -33,7 +35,10 @@ func (f *fakeProvider) Complete(_ context.Context, req chat.Request) (chat.Respo
 func run(m *model, cmd tea.Cmd) {
 	for cmd != nil {
 		msg := cmd()
-		switch msg.(type) {
+		switch msg := msg.(type) {
+		case tea.BatchMsg:
+			// send batches the request first and the UI-only timer second.
+			cmd = msg[0]
 		case completionMsg, toolResultMsg:
 			_, cmd = m.Update(msg)
 		default:
@@ -89,6 +94,17 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	}
 	if last := m.msgs[len(m.msgs)-1]; last.Text() != "done" || m.busy {
 		t.Errorf("last = %+v busy=%v", last, m.busy)
+	}
+	for i, item := range m.msgs {
+		if item.Timing.At.IsZero() {
+			t.Errorf("row %d is missing timing: %+v", i+1, item)
+		}
+	}
+	if modelTime, toolCallTime := m.msgs[1].Timing, m.msgs[2].Timing; modelTime != toolCallTime {
+		t.Errorf("tool call timing = %v; want model timing %v", toolCallTime, modelTime)
+	}
+	if m.msgs[3].Timing.At.Before(m.msgs[2].Timing.At) || m.msgs[3].Timing.Elapsed <= 0 {
+		t.Errorf("unexpected tool execution timing: %v", m.msgs[3].Timing)
 	}
 	text := m.vp.GetContent()
 	for _, want := range []string{"[2] assistant ▾", "I will use a tool", "[3] tool call (bash)", "[4] tool result", "[5] assistant ▾", "done"} {
@@ -538,4 +554,87 @@ func TestToolCallHeaderNamesTool(t *testing.T) {
 	if got := messageType(item); got != "tool call (bash)" {
 		t.Errorf("tool call header = %q", got)
 	}
+}
+
+func TestPromptTimingSurvivesResumeButStaysOffWire(t *testing.T) {
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "reply")}}}
+	m := newPicked(fp, "system")
+	press(m, 'a', tea.KeyBackspace)
+	if !m.draftStarted.IsZero() {
+		t.Fatal("clearing the composer should reset its timer")
+	}
+	press(m, 'b')
+	if m.draftStarted.IsZero() {
+		t.Fatal("typing should start the composer timer")
+	}
+	m.draftStarted = m.draftStarted.Add(-time.Second)
+	_, cmd := m.submit()
+	run(m, cmd)
+	prompt := m.msgs[0]
+	if prompt.Timing.At.IsZero() || prompt.Timing.Elapsed < time.Second || !m.draftStarted.IsZero() {
+		t.Fatalf("unexpected prompt timing: %v (draft start %v)", prompt.Timing, m.draftStarted)
+	}
+	wire, err := json.Marshal(fp.reqs[0].Input[0])
+	if err != nil || string(wire) != `{"type":"message","role":"user","content":"b"}` {
+		t.Fatalf("prompt on wire = %s, %v", wire, err)
+	}
+
+	dir := t.TempDir()
+	id, err := session.Save(dir, "", m.Session())
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := session.Load(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed := New(Config{Provider: fp, Resume: &saved}).(*model)
+	resumed.width = 80
+	for _, pair := range [][2]chat.Timing{
+		{resumed.systemTiming, m.systemTiming},
+		{resumed.msgs[0].Timing, prompt.Timing},
+		{resumed.msgs[1].Timing, m.msgs[1].Timing},
+	} {
+		if !pair[0].At.Equal(pair[1].At) || pair[0].Elapsed != pair[1].Elapsed {
+			t.Errorf("resumed timing = %v; want %v", pair[0], pair[1])
+		}
+	}
+	if text, _ := resumed.transcript(); !strings.Contains(text, timingLabel(prompt.Timing)) {
+		t.Errorf("resumed transcript missing timing: %q", text)
+	}
+}
+
+func TestModelWaitCounter(t *testing.T) {
+	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "reply")}}}
+	m := newPicked(fp, "system")
+	m.ta.SetValue("question")
+	_, cmd := m.submit()
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatal("submitting should schedule a request and a wait tick")
+	}
+	if got := m.View().Content; !strings.Contains(got, "waiting for m1 · 0s") {
+		t.Errorf("initial wait counter missing: %q", got)
+	}
+	m.waitStarted = time.Now().Add(-5 * time.Second)
+	tick := waitTickMsg{started: m.waitStarted}
+	if _, next := m.Update(tick); next == nil {
+		t.Error("an active wait tick should schedule another tick")
+	}
+	if got := m.View().Content; !strings.Contains(got, "waiting for m1 · 5s") {
+		t.Errorf("elapsed wait counter missing: %q", got)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 18, Height: 30})
+	if got := m.View().Content; !strings.Contains(got, "5s · waiting") {
+		t.Errorf("counter should stay visible in a narrow terminal: %q", got)
+	}
+	m.Update(batch[0]())
+	if _, next := m.Update(tick); next != nil || strings.Contains(m.View().Content, "waiting for m1") {
+		t.Error("the counter should stop when the model replies")
+	}
+	m.send()
+	if _, next := m.Update(tick); next != nil {
+		t.Error("a stale tick should not start another timer during a later request")
+	}
+	m.cancel()
 }

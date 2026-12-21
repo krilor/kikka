@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type Role string
@@ -23,6 +24,13 @@ const (
 	FunctionCallOutput = "function_call_output"
 )
 
+// Timing is local metadata: At is when an event completed and Elapsed is how
+// long it took. A zero At means timing was not recorded.
+type Timing struct {
+	At      time.Time     `json:"at"`
+	Elapsed time.Duration `json:"elapsed_ns"`
+}
+
 // Item is a Responses input or output item. Fields not used by the harness
 // (such as item IDs and encrypted reasoning) are preserved for replay.
 type Item struct {
@@ -34,6 +42,7 @@ type Item struct {
 	Arguments *string         `json:"arguments,omitempty"`
 	Output    json.RawMessage `json:"output,omitempty"`
 	Status    string          `json:"status,omitempty"`
+	Timing    Timing          `json:"-"` // Never sent to the provider.
 	extra     map[string]json.RawMessage
 }
 

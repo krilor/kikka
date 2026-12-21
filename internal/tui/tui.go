@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
@@ -56,13 +57,17 @@ const (
 )
 
 type completionMsg struct {
-	resp chat.Response
-	err  error
+	resp   chat.Response
+	err    error
+	timing chat.Timing
 }
+
+type waitTickMsg struct{ started time.Time }
 
 type toolResultMsg struct {
 	callID string
 	output string
+	timing chat.Timing
 }
 
 type modelsMsg struct {
@@ -89,11 +94,13 @@ var slashCommands = []slashCommand{
 type model struct {
 	cfg Config
 
-	modelID string
-	system  string
-	msgs    []chat.Item
-	models  []chat.Model
-	notes   []string
+	modelID      string
+	system       string
+	msgs         []chat.Item
+	models       []chat.Model
+	notes        []string
+	systemTiming chat.Timing
+	draftStarted time.Time
 
 	searching    bool
 	searchQuery  string
@@ -113,9 +120,10 @@ type model struct {
 	modelsErr  error
 	cursor     int
 
-	busy     bool
-	activity string
-	cancel   context.CancelFunc
+	busy        bool
+	activity    string
+	cancel      context.CancelFunc
+	waitStarted time.Time
 
 	ta     textarea.Model
 	vp     viewport.Model
@@ -148,18 +156,26 @@ func New(cfg Config) tea.Model {
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+j", "alt+enter", "shift+enter"))
 	ta.Focus()
 	m := &model{
-		cfg:     cfg,
-		modelID: cfg.Model,
-		system:  cfg.System,
-		picking: true,
-		toggled: make(map[int]bool),
-		ta:      ta,
-		vp:      viewport.New(),
+		cfg:          cfg,
+		modelID:      cfg.Model,
+		system:       cfg.System,
+		systemTiming: chat.Timing{At: time.Now()},
+		picking:      true,
+		toggled:      make(map[int]bool),
+		ta:           ta,
+		vp:           viewport.New(),
 	}
 	if cfg.Resume != nil {
 		m.modelID, m.system = cfg.Resume.Model, cfg.Resume.Instructions
 		m.msgs = slices.Clone(cfg.Resume.Input)
+		m.systemTiming = cfg.Resume.SystemTiming
+		for i, timing := range cfg.Resume.InputTiming[:min(len(m.msgs), len(cfg.Resume.InputTiming))] {
+			m.msgs[i].Timing = timing
+		}
 		m.ta.SetValue(cfg.Resume.Draft)
+		if cfg.Resume.Draft != "" {
+			m.draftStarted = time.Now()
+		}
 	}
 	return m
 }
@@ -169,7 +185,16 @@ func (m *model) Session() session.State {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	state := session.State{Model: m.modelID, Instructions: m.system, Input: m.msgs}
+	state := session.State{Model: m.modelID, Instructions: m.system, Input: slices.Clone(m.msgs), SystemTiming: m.systemTiming}
+	for i, item := range m.msgs {
+		if !item.Timing.At.IsZero() {
+			if state.InputTiming == nil {
+				state.InputTiming = make([]chat.Timing, len(m.msgs))
+			}
+			state.InputTiming[i] = item.Timing
+			state.Input[i].Timing = chat.Timing{}
+		}
+	}
 	if m.edit == editNone {
 		state.Draft = m.ta.Value()
 	}
@@ -211,22 +236,30 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case waitTickMsg:
+		if !m.waitStarted.IsZero() && msg.started.Equal(m.waitStarted) {
+			return m, waitTick(m.waitStarted)
+		}
+		return m, nil
+
 	case completionMsg:
 		m.busy, m.cancel = false, nil
+		m.waitStarted = time.Time{}
 		if msg.err != nil {
-			m.note(errStyle.Render("error: " + msg.err.Error()))
+			m.note(errStyle.Render("error: "+msg.err.Error()) + timingLabel(msg.timing))
 		} else {
-			m.msgs = append(m.msgs, msg.resp.Output...)
 			for _, item := range msg.resp.Output {
+				item.Timing = msg.timing
+				m.msgs = append(m.msgs, item)
 				if item.Type == chat.FunctionCallItem {
-					m.cfg.Log.Log("tool_call", item)
+					m.logTimed(msg.timing, "tool_call", item)
 				}
 			}
 			if status := msg.resp.Status; status != "" && status != "completed" {
 				if details := msg.resp.IncompleteDetails; details != nil && details.Reason != "" {
 					status += ": " + details.Reason
 				}
-				m.note(dim.Render("response " + status))
+				m.note(dim.Render("response "+status) + timingLabel(msg.timing))
 			}
 		}
 		m.refresh()
@@ -237,8 +270,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case toolResultMsg:
 		m.busy, m.cancel = false, nil
-		m.msgs = append(m.msgs, chat.ToolResult(msg.callID, msg.output))
-		m.cfg.Log.Log("tool_result", map[string]any{"call_id": msg.callID, "output": msg.output})
+		item := chat.ToolResult(msg.callID, msg.output)
+		item.Timing = msg.timing
+		m.msgs = append(m.msgs, item)
+		m.logTimed(msg.timing, "tool_result", map[string]any{"call_id": msg.callID, "output": msg.output})
 		m.refresh()
 		return m, m.advance()
 
@@ -270,7 +305,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cancel()
 			} else if m.edit != editNone {
 				m.edit = editNone
-				m.ta.Reset()
+				m.resetComposer()
 				m.refresh()
 			} else if m.selected != 0 {
 				return m, m.focusComposer()
@@ -300,7 +335,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	var cmd tea.Cmd
+	before := m.ta.Value()
 	m.ta, cmd = m.ta.Update(msg)
+	if after := m.ta.Value(); after == "" {
+		m.draftStarted = time.Time{}
+	} else if after != before && m.draftStarted.IsZero() {
+		m.draftStarted = time.Now()
+	}
 	cmds = append(cmds, cmd)
 	return m, tea.Batch(cmds...)
 }
@@ -379,7 +420,7 @@ func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
 		if k == "o" {
 			m.editIdx = end
 		}
-		m.ta.Reset()
+		m.resetComposer()
 		return m.focusComposer()
 	case "c", "d":
 		if m.busy || (k == "c" && !editable) {
@@ -391,7 +432,7 @@ func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
 		}
 		if k == "c" {
 			m.edit, m.editIdx = editMessage, i
-			m.ta.Reset()
+			m.resetComposer()
 			return m.focusComposer()
 		}
 		start, end := m.messageGroup(i)
@@ -479,6 +520,7 @@ func (m *model) shiftToggles(start, end, count int) {
 
 func (m *model) editMessage(i int) {
 	m.edit, m.editIdx = editMessage, i
+	m.draftStarted = time.Time{}
 	m.ta.SetValue(m.msgs[i].Text())
 	m.ta.CursorEnd()
 }
@@ -562,6 +604,7 @@ func (m *model) chooseSlashCommand(command slashCommand) tea.Cmd {
 	// These commands require a value; insert the command prefix for the user.
 	if command.name == "/edit" || command.name == "/model" {
 		m.ta.SetValue(command.name + " ")
+		m.draftStarted = time.Now()
 		m.ta.CursorEnd()
 		return nil
 	}
@@ -686,6 +729,27 @@ func (m *model) pickerView() string {
 
 func (m *model) note(s string) { m.notes = append(m.notes, s) }
 
+func (m *model) resetComposer() {
+	m.ta.Reset()
+	m.draftStarted = time.Time{}
+}
+
+func finished(start time.Time) chat.Timing {
+	at := time.Now()
+	if start.IsZero() {
+		start = at
+	}
+	return chat.Timing{At: at, Elapsed: at.Sub(start)}
+}
+
+func (m *model) logTimed(timing chat.Timing, kind string, data any) {
+	if timing.At.IsZero() {
+		m.cfg.Log.Log(kind, data)
+		return
+	}
+	m.cfg.Log.LogTimed(timing.At, timing.Elapsed, kind, data)
+}
+
 // submit handles the editor content according to the current mode.
 func (m *model) submit() (tea.Model, tea.Cmd) {
 	text := strings.TrimRight(m.ta.Value(), " \t\r\n")
@@ -694,7 +758,8 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	switch {
 	case m.edit == editSystem:
 		m.system = text
-		m.cfg.Log.Log("system_set", text)
+		m.systemTiming = finished(m.draftStarted)
+		m.logTimed(m.systemTiming, "system_set", text)
 		m.edit = editNone
 	case m.edit == editMessage:
 		item := m.msgs[m.editIdx]
@@ -703,7 +768,8 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		} else {
 			m.msgs[m.editIdx] = chat.TextMessage(item.Role, text)
 		}
-		m.cfg.Log.Log("message_edit", map[string]any{"index": m.editIdx + 1, "content": text})
+		m.msgs[m.editIdx].Timing = item.Timing
+		m.logTimed(finished(m.draftStarted), "message_edit", map[string]any{"index": m.editIdx + 1, "content": text})
 		m.edit = editNone
 	case m.edit == insertMessage:
 		if text == "" {
@@ -711,8 +777,9 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		}
 		m.shiftToggles(m.editIdx, m.editIdx, 1)
 		msg := chat.TextMessage(chat.User, text)
+		msg.Timing = finished(m.draftStarted)
 		m.msgs = slices.Insert(m.msgs, m.editIdx, msg)
-		m.cfg.Log.Log("message_insert", map[string]any{"index": m.editIdx + 1, "message": msg})
+		m.logTimed(msg.Timing, "message_insert", map[string]any{"index": m.editIdx + 1, "message": msg})
 		m.edit = editNone
 	case strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "//"):
 		return m.command(text)
@@ -726,13 +793,15 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 			m.refresh()
 			return m, nil
 		}
-		m.msgs = append(m.msgs, chat.TextMessage(chat.User, text))
-		m.cfg.Log.Log("user_message", text)
-		m.ta.Reset()
+		item := chat.TextMessage(chat.User, text)
+		item.Timing = finished(m.draftStarted)
+		m.msgs = append(m.msgs, item)
+		m.logTimed(item.Timing, "user_message", text)
+		m.resetComposer()
 		m.refresh()
 		return m, m.send()
 	}
-	m.ta.Reset()
+	m.resetComposer()
 	m.refresh()
 	return m, nil
 }
@@ -740,7 +809,8 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 func (m *model) command(line string) (tea.Model, tea.Cmd) {
 	name, arg, _ := strings.Cut(line, " ")
 	arg = strings.TrimSpace(arg)
-	m.ta.Reset()
+	draftStarted := m.draftStarted
+	m.resetComposer()
 
 	switch name {
 	case "/quit", "/exit":
@@ -759,7 +829,8 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 			m.ta.SetValue(m.system)
 		} else {
 			m.system = arg
-			m.cfg.Log.Log("system_set", arg)
+			m.systemTiming = finished(draftStarted)
+			m.logTimed(m.systemTiming, "system_set", arg)
 		}
 	case "/edit":
 		n, err := strconv.Atoi(arg)
@@ -838,14 +909,23 @@ func (m *model) advance() tea.Cmd {
 	m.busy, m.cancel, m.activity = true, cancel, "running "+tc.Name
 	m.refresh()
 	return func() tea.Msg {
-		return toolResultMsg{callID: tc.CallID, output: tools.Execute(ctx, tc)}
+		start := time.Now()
+		output := tools.Execute(ctx, tc)
+		return toolResultMsg{callID: tc.CallID, output: output, timing: finished(start)}
 	}
+}
+
+// waitTick redraws the status once a second without rerendering the transcript.
+func waitTick(started time.Time) tea.Cmd {
+	delay := time.Second - time.Since(started)%time.Second
+	return tea.Tick(delay, func(time.Time) tea.Msg { return waitTickMsg{started: started} })
 }
 
 // send starts a model call for the current history.
 func (m *model) send() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.busy, m.cancel, m.activity = true, cancel, "waiting for "+m.modelID
+	m.waitStarted = time.Now()
 	req := chat.Request{
 		Model:        m.modelID,
 		Instructions: m.system,
@@ -853,10 +933,11 @@ func (m *model) send() tea.Cmd {
 		Tools:        []chat.ToolDef{chat.BashToolDef()},
 		Include:      []string{"reasoning.encrypted_content"},
 	}
-	return func() tea.Msg {
+	return tea.Batch(func() tea.Msg {
+		start := time.Now()
 		resp, err := m.cfg.Provider.Complete(ctx, req)
-		return completionMsg{resp, err}
-	}
+		return completionMsg{resp: resp, err: err, timing: finished(start)}
+	}, waitTick(m.waitStarted))
 }
 
 func (m *model) layout() {
@@ -921,6 +1002,17 @@ func itemRole(item chat.Item) chat.Role {
 	return chat.Assistant
 }
 
+func timingLabel(timing chat.Timing) string {
+	if timing.At.IsZero() {
+		return ""
+	}
+	elapsed := timing.Elapsed.Round(time.Millisecond).String()
+	if timing.Elapsed > 0 && timing.Elapsed < time.Millisecond {
+		elapsed = "<1ms"
+	}
+	return dim.Render("  " + timing.At.Local().Format(time.TimeOnly) + " · " + elapsed)
+}
+
 func (m *model) transcript() (string, []int) {
 	w := max(m.width, 20)
 	wrap := lipgloss.NewStyle().Width(w)
@@ -928,7 +1020,7 @@ func (m *model) transcript() (string, []int) {
 	lines := make([]int, 0, len(m.msgs))
 	line, offset := 0, 0
 
-	fmt.Fprintf(&b, "%s\n%s\n\n", roleStyle[chat.System].Render("[system]"), wrap.Render(m.system))
+	fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(roleStyle[chat.System].Render("[system]")+timingLabel(m.systemTiming)), wrap.Render(m.system))
 	for i, msg := range m.msgs {
 		// The viewport treats both CR and LF as line breaks.
 		block := b.String()[offset:]
@@ -943,12 +1035,12 @@ func (m *model) transcript() (string, []int) {
 		}
 		if collapsible(msg) {
 			if !m.isExpanded(i) {
-				fmt.Fprintf(&b, "%s %s\n", roleStyle[itemRole(msg)].Render(prefix+label), dim.Render("▸ collapsed"))
+				fmt.Fprintln(&b, wrap.Render(roleStyle[itemRole(msg)].Render(prefix+label)+dim.Render(" ▸ collapsed")+timingLabel(msg.Timing)))
 				continue
 			}
 			label += " ▾"
 		}
-		fmt.Fprintf(&b, "%s\n", roleStyle[itemRole(msg)].Render(prefix+label))
+		fmt.Fprintln(&b, wrap.Render(roleStyle[itemRole(msg)].Render(prefix+label)+timingLabel(msg.Timing)))
 		if msg.Type == chat.FunctionCallItem {
 			tc := msg.Call()
 			fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Name+": ")+tc.Describe()))
@@ -957,7 +1049,7 @@ func (m *model) transcript() (string, []int) {
 		}
 		b.WriteString("\n")
 	}
-	if m.busy {
+	if m.busy && m.waitStarted.IsZero() {
 		b.WriteString(dim.Render(m.activity+"… (esc to cancel)") + "\n")
 	}
 	for _, n := range m.notes {
@@ -983,6 +1075,15 @@ func (m *model) status() string {
 		return fmt.Sprintf("editing message %d (enter saves, esc cancels)", m.editIdx+1)
 	case insertMessage:
 		return fmt.Sprintf("inserting user message at %d (enter saves, esc cancels)", m.editIdx+1)
+	}
+	if !m.waitStarted.IsZero() {
+		elapsed := time.Since(m.waitStarted).Truncate(time.Second).String()
+		status := m.activity + " · " + elapsed
+		if lipgloss.Width(status) > m.width {
+			// Keep the counter visible even when the model name is clipped.
+			status = elapsed + " · " + m.activity
+		}
+		return status + " (esc to cancel)"
 	}
 	if m.busy {
 		return m.activity

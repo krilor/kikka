@@ -84,8 +84,10 @@ func raw(b []byte) any {
 // /chat/completions or /responses are marked selectable.
 func (c *Client) Models(ctx context.Context) ([]chat.Model, error) {
 	c.Log.Log("models_request", map[string]string{"path": "/models"})
+	start := time.Now()
 	status, data, err := c.do(ctx, http.MethodGet, "/models", nil)
-	c.Log.Log("models_response", map[string]any{"status": status, "body": raw(data), "error": errString(err)})
+	end := time.Now()
+	c.Log.LogTimed(end, end.Sub(start), "models_response", map[string]any{"status": status, "body": raw(data), "error": errString(err)})
 	if err != nil {
 		return nil, err
 	}
@@ -205,9 +207,11 @@ func (c *Client) infer(ctx context.Context, path string, input, output any) erro
 	c.Log.Log("model_request", map[string]any{"path": path, "body": json.RawMessage(body)})
 	start := time.Now()
 	status, data, err := c.do(ctx, http.MethodPost, path, body)
-	c.Log.Log("model_response", map[string]any{
+	end := time.Now()
+	elapsed := end.Sub(start)
+	c.Log.LogTimed(end, elapsed, "model_response", map[string]any{
 		"status":      status,
-		"duration_ms": time.Since(start).Milliseconds(),
+		"duration_ms": elapsed.Milliseconds(), // Retained for existing log readers.
 		"body":        raw(data),
 		"error":       errString(err),
 	})

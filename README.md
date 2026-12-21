@@ -56,7 +56,11 @@ trust your usual mitmproxy CA will not automatically trust this instance.
 On start you pick a model (default `gpt-6-luna`) from the ones served by
 `/chat/completions` or `/responses`. `/model` switches later.
 
-The conversation is shown with numbered rows. Assistant text starts expanded;
+The conversation is shown with numbered rows. Each new row shows a local
+completion time and an elapsed duration. For prompts, that is the time spent
+in the composer before submission; for assistant replies and tool call rows,
+it is the model request time. Tool results show how long the command ran.
+Assistant text starts expanded;
 tool calls and results start collapsed. When an assistant reply includes both
 text and tool calls, each appears on its own row. From an empty composer,
 press ↑ to select the newest row, then use ↑/↓ to browse or Page Up /
@@ -70,15 +74,17 @@ cancel. Tool calls and their results stay together when inserting or deleting.
 Press Esc or ↓ past the newest message to return to the composer. Expanded
 replies are rendered as Markdown with Glamour; set
 `GLAMOUR_STYLE=light` for a light terminal.
-Type a message and press Enter to send it. When the model calls `bash`, the
-command runs right away (2 minute timeout, output truncated to the last 30 kB).
+Type a message and press Enter to send it. The status line counts elapsed
+seconds while waiting for the model. When the model calls `bash`, the command
+runs right away (2 minute timeout, output truncated to the last 30 kB).
 Its output is sent back, and the loop continues until the model answers without
 a tool call. Esc cancels a running request or command. Type `/help` for commands
 to edit the system message (`/system`), edit message text (`/edit N`), `/undo`
 and `/retry`.
 
-On exit, Kikka saves the conversation, selected model, system message, and any
-unsent message in the composer. It prints a command such as `kikka --resume ID`
+On exit, Kikka saves the conversation and its timings, selected model, system
+message, and any unsent message in the composer. Older rows without recorded
+timings are shown without them. It prints a command such as `kikka --resume ID`
 (or `just run --resume ID` if started with `just run`). Run it from the same
 working directory to continue. Sessions live in `$XDG_STATE_HOME/kikka/sessions`
 (default `~/.local/state/kikka/sessions`). Pending tool calls do not run on
@@ -86,7 +92,8 @@ resume; use `/retry` if you want to run them.
 
 Every model request/response (raw bodies) and tool call/result is appended to a
 JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
-`~/.local/state/kikka/logs`), see `-log-dir`. Use `/log` to see the path.
+`~/.local/state/kikka/logs`), see `-log-dir`. Every entry has a UTC timestamp;
+completed operations also record `duration_ms`. Use `/log` to see the path.
 
 ## Sandbox
 
