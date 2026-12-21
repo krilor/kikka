@@ -37,40 +37,67 @@ func Execute(ctx context.Context, tc chat.FunctionCall) string {
 	return RunBash(ctx, args.Command, Timeout)
 }
 
-// RunBash runs command with bash -c and returns its combined output followed
-// by the exit status.
+// RunBash runs command with bash -c and returns tagged stdout, stderr, and exit status.
 func RunBash(ctx context.Context, command string, timeout time.Duration) string {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var out bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "bash", "-c", command)
-	cmd.Stdout, cmd.Stderr = &out, &out
-	// Run in its own process group so the whole tree dies on cancel.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	killProcessGroupOnCancel(cmd)
 	cmd.WaitDelay = 2 * time.Second
 
 	err := cmd.Run()
 
-	text := out.String()
-	if len(text) > MaxOutput {
-		text = "[output truncated]\n" + text[len(text)-MaxOutput:]
-	}
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
+	out, errOut := stdout.String(), stderr.String()
+	out, errOut = truncateStreams(out, errOut, MaxOutput)
 
+	code := "0"
 	var exit *exec.ExitError
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return text + fmt.Sprintf("[killed: timed out after %s]", timeout)
+		code = "timed out after " + timeout.String()
 	case ctx.Err() != nil:
-		return text + "[killed: cancelled by user]"
+		code = "cancelled"
 	case errors.As(err, &exit):
-		return text + fmt.Sprintf("[exit code %d]", exit.ExitCode())
+		code = fmt.Sprint(exit.ExitCode())
 	case err != nil:
-		return text + "[error: " + err.Error() + "]"
+		errOut += "[error: " + err.Error() + "]"
+		code = "error"
 	}
-	return text + "[exit code 0]"
+	return fmt.Sprintf("<stdout>\n%s</stdout>\n<stderr>\n%s</stderr>\n<exit_code>%s</exit_code>", out, errOut, code)
+}
+
+// truncateStreams keeps the combined captured output within limit while retaining tails.
+func truncateStreams(stdout, stderr string, limit int) (string, string) {
+	total := len(stdout) + len(stderr)
+	if total <= limit {
+		return stdout, stderr
+	}
+	const marker = "[output truncated]\n"
+	budget := max(0, limit-2*len(marker))
+	outBudget := budget * len(stdout) / total
+	errBudget := budget - outBudget
+	if outBudget > len(stdout) {
+		errBudget += outBudget - len(stdout)
+		outBudget = len(stdout)
+	}
+	if errBudget > len(stderr) {
+		outBudget += errBudget - len(stderr)
+		errBudget = len(stderr)
+	}
+	if len(stdout) > outBudget {
+		stdout = marker + stdout[len(stdout)-outBudget:]
+	}
+	if len(stderr) > errBudget {
+		stderr = marker + stderr[len(stderr)-errBudget:]
+	}
+	return stdout, stderr
+}
+
+// Kill children as well as the command on cancellation.
+func killProcessGroupOnCancel(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 }

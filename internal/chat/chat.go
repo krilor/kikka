@@ -263,13 +263,9 @@ const BashTool = "bash"
 // BashToolDef is the definition of the bash tool.
 func BashToolDef() ToolDef {
 	return ToolDef{
-		Type: "function",
-		Name: BashTool,
-		Description: "Run a bash command in the working directory and return its combined stdout and stderr " +
-			"followed by the exit code. Each call is a fresh shell, so state such as cd or exported variables " +
-			"does not persist between calls. Long output is truncated and commands are killed after a timeout. " +
-			"For writing python scripts, use uv (for example `uv run script.py`, or declare dependencies with " +
-			"`uv run --with <package> script.py` or inline script metadata) instead of pip or bare python.",
+		Type:        "function",
+		Name:        BashTool,
+		Description: "Run a bash command in a fresh shell in the working directory. Returns combined output and exit status; output and runtime are capped. Use uv for Python scripts when available.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -284,6 +280,13 @@ func BashToolDef() ToolDef {
 }
 
 // ToolDefinitions returns the tools exposed to the model by this harness.
-func ToolDefinitions() []ToolDef {
-	return []ToolDef{BashToolDef()}
+func ToolDefinitions(bashEnvironment string, noSandbox bool) []ToolDef {
+	bash := BashToolDef()
+	if !noSandbox {
+		bash.Description += "\nBash runs in a mostly read-only sandbox with no direct internet access."
+	}
+	if bashEnvironment != "" {
+		bash.Description += "\n" + bashEnvironment
+	}
+	return []ToolDef{bash}
 }

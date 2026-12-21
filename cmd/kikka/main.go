@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/copilot"
 	"github.com/krilor/kikka/internal/session"
+	"github.com/krilor/kikka/internal/tools"
 	"github.com/krilor/kikka/internal/tui"
 )
 
@@ -30,6 +32,7 @@ func run() (err error) {
 	system := flag.String("system", defaultSystem, "initial system message")
 	logDir := flag.String("log-dir", calllog.DefaultDir(), "directory for call logs")
 	resume := flag.String("resume", "", "resume a saved session by ID")
+	noSandbox := flag.Bool("no-sandbox", false, "omit the bash sandbox notice (does not change sandboxing)")
 	flag.Parse()
 
 	agents, err := loadAgents(".")
@@ -58,12 +61,14 @@ func run() (err error) {
 	}()
 
 	final, err := tea.NewProgram(tui.New(tui.Config{
-		Provider: copilot.New(log),
-		Log:      log,
-		Model:    *model,
-		System:   *system,
-		Agents:   agents,
-		Resume:   saved,
+		Provider:        copilot.New(log),
+		Log:             log,
+		Model:           *model,
+		System:          *system,
+		Agents:          agents,
+		Resume:          saved,
+		BashEnvironment: tools.DiscoverBashEnvironment(context.Background()),
+		NoSandbox:       *noSandbox,
 	})).Run()
 	if m, ok := final.(interface{ Session() session.State }); ok {
 		state := m.Session()
@@ -73,7 +78,7 @@ func run() (err error) {
 				return fmt.Errorf("save session: %w", saveErr)
 			}
 			fmt.Println("Resume this session with:")
-			fmt.Println("  " + resumeCommand(os.Args[0], os.Getenv("KIKKA_LAUNCHER"), id))
+			fmt.Println("  " + resumeCommand(os.Args[0], os.Getenv("KIKKA_LAUNCHER"), id, *noSandbox))
 			return nil
 		}
 	}
@@ -95,9 +100,13 @@ func loadAgents(dir string) (string, error) {
 	return text, nil
 }
 
-func resumeCommand(executable, launcher, id string) string {
+func resumeCommand(executable, launcher, id string, noSandbox bool) string {
+	args := " --resume " + id
+	if noSandbox {
+		args += " --no-sandbox"
+	}
 	if launcher == "just" {
-		return "just run --resume " + id
+		return "just run" + args
 	}
 	// Quote paths containing shell syntax, while keeping common names readable.
 	if strings.ContainsFunc(executable, func(r rune) bool {
@@ -106,5 +115,5 @@ func resumeCommand(executable, launcher, id string) string {
 	}) {
 		executable = "'" + strings.ReplaceAll(executable, "'", "'\"'\"'") + "'"
 	}
-	return executable + " --resume " + id
+	return executable + args
 }

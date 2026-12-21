@@ -115,7 +115,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	got := sp.reqs[1].Input
 	if len(got) != 4 || got[1].Role != chat.Assistant || got[1].Text() != "I will use a tool" ||
 		got[2].Type != chat.FunctionCallItem || got[2].Call() != call ||
-		got[3].Type != chat.FunctionCallOutput || got[3].CallID != "c1" || got[3].Text() != "hello\n[exit code 0]" {
+		got[3].Type != chat.FunctionCallOutput || got[3].CallID != "c1" || got[3].Text() != "<stdout>\nhello\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
 		t.Errorf("second request messages = %+v", got)
 	}
 	if last := m.msgs[len(m.msgs)-1]; last.Text() != "done" || m.busy {
@@ -138,17 +138,17 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 			t.Errorf("transcript missing %q", want)
 		}
 	}
-	if strings.Count(text, "collapsed") != 2 || strings.Contains(text, "[exit code 0]") ||
+	if strings.Count(text, "collapsed") != 2 || strings.Contains(text, "<exit_code>0</exit_code>") ||
 		strings.Contains(text, "echo hello") {
 		t.Fatalf("call arguments and output should be collapsed: %q", text)
 	}
 	press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace)
-	if text := m.vp.GetContent(); !strings.Contains(text, "[exit code 0]") || strings.Contains(text, "echo hello") {
+	if text := m.vp.GetContent(); !strings.Contains(text, "<exit_code>0</exit_code>") || strings.Contains(text, "echo hello") {
 		t.Fatalf("expanding a result should not open its call: %q", text)
 	}
 	press(m, tea.KeySpace, tea.KeyUp, tea.KeySpace)
 	if text := m.vp.GetContent(); !strings.Contains(text, "echo hello") || !strings.Contains(text, "I will use a tool") ||
-		strings.Contains(text, "[exit code 0]") {
+		strings.Contains(text, "<exit_code>0</exit_code>") {
 		t.Fatalf("expanding a call should not open its result: %q", text)
 	}
 	press(m, tea.KeyUp, tea.KeySpace)
@@ -176,7 +176,7 @@ func TestRetryRunsPendingToolCalls(t *testing.T) {
 		t.Fatalf("a message must not be appended after unanswered tool calls: %+v", m.msgs)
 	}
 	typeAndEnter(t, m, "/retry")
-	if len(sp.reqs) != 1 || sp.reqs[0].Input[2].Text() != "again\n[exit code 0]" {
+	if len(sp.reqs) != 1 || sp.reqs[0].Input[2].Text() != "<stdout>\nagain\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
 		t.Errorf("requests = %+v", sp.reqs)
 	}
 }
@@ -330,19 +330,51 @@ func TestSlashCommandPaletteFuzzySearchAndRun(t *testing.T) {
 }
 
 func TestToolsCommandShowsHarnessTools(t *testing.T) {
-	m := newPicked(&fakeProvider{}, "")
-	_, cmd := m.command("/tools")
-	if cmd != nil {
-		t.Fatal("/tools should not start a command")
-	}
-	got := strings.Join(m.notes, "\n")
-	for _, want := range []string{"Tools available in this harness:", "bash (function)", "Run a bash command", "Parameters:", `"command"`} {
-		if !strings.Contains(got, want) {
-			t.Errorf("/tools output missing %q: %s", want, got)
-		}
-	}
-	if got := m.paletteView(); !strings.Contains(got, "/tools") || !strings.Contains(got, "Show tools available") {
-		t.Errorf("slash-command palette does not include /tools: %q", got)
+	const environment = "OS: Example Linux. Detected tools (non-exhaustive): git (2.50)."
+	const notice = "Bash runs in a mostly read-only sandbox with no direct internet access."
+	for _, tc := range []struct {
+		name      string
+		noSandbox bool
+	}{
+		{"default", false},
+		{"no-sandbox", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fp := &fakeProvider{}
+			m := newPicked(fp, "")
+			m.cfg.BashEnvironment = environment
+			m.cfg.NoSandbox = tc.noSandbox
+			m.Update(tea.WindowSizeMsg{Width: 200, Height: 30})
+
+			typeAndEnter(t, m, "/tools")
+			if len(fp.reqs) != 0 {
+				t.Fatal("/tools should not send a model request")
+			}
+			got := m.vp.View()
+			for _, want := range []string{"Tools available in this harness:", "bash (function)", "Run a bash command", environment, "Parameters:", `"command"`} {
+				if !strings.Contains(got, want) {
+					t.Errorf("/tools output missing %q: %s", want, got)
+				}
+			}
+			if strings.Contains(got, notice) == tc.noSandbox {
+				t.Errorf("unexpected sandbox notice state in /tools output: %s", got)
+			}
+			typeAndEnter(t, m, "hello")
+			if len(fp.reqs) != 1 || len(fp.reqs[0].Tools) != 1 {
+				t.Fatalf("expected one request with the bash tool: %+v", fp.reqs)
+			}
+			// The viewport pads each rendered line to its width.
+			lines := strings.Split(got, "\n")
+			for i, line := range lines {
+				lines[i] = strings.TrimRight(line, " ")
+			}
+			if desc := fp.reqs[0].Tools[0].Description; !strings.Contains(strings.Join(lines, "\n"), desc) {
+				t.Errorf("model and /tools descriptions differ: model description = %q", desc)
+			}
+			if got := m.paletteView(); !strings.Contains(got, "/tools") || !strings.Contains(got, "Show tools available") {
+				t.Errorf("slash-command palette does not include /tools: %q", got)
+			}
+		})
 	}
 }
 

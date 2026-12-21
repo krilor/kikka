@@ -11,10 +11,12 @@ import (
 
 func TestRunBashOutputAndExitCode(t *testing.T) {
 	got := RunBash(context.Background(), "echo out; echo err >&2; exit 3", time.Minute)
-	if !strings.Contains(got, "out\n") || !strings.Contains(got, "err\n") || !strings.HasSuffix(got, "[exit code 3]") {
+	if !strings.Contains(got, "<stdout>\nout\n</stdout>") ||
+		!strings.Contains(got, "<stderr>\nerr\n</stderr>") ||
+		!strings.HasSuffix(got, "<exit_code>3</exit_code>") {
 		t.Errorf("got %q", got)
 	}
-	if got := RunBash(context.Background(), "true", time.Minute); got != "[exit code 0]" {
+	if got := RunBash(context.Background(), "true", time.Minute); got != "<stdout>\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -40,7 +42,7 @@ func TestRunBashCancel(t *testing.T) {
 
 func TestRunBashTruncatesKeepingTail(t *testing.T) {
 	got := RunBash(context.Background(), "head -c 100000 /dev/zero | tr '\\0' a; echo END", time.Minute)
-	if !strings.HasPrefix(got, "[output truncated]") || !strings.Contains(got, "END\n") || len(got) > MaxOutput+100 {
+	if !strings.Contains(got, "[output truncated]") || !strings.Contains(got, "END\n") || len(got) > MaxOutput+200 {
 		t.Errorf("len=%d prefix=%q", len(got), got[:30])
 	}
 }
@@ -55,7 +57,7 @@ func TestExecuteValidatesCall(t *testing.T) {
 	if got := Execute(context.Background(), call(chat.BashTool, "not json")); !strings.HasPrefix(got, "error:") {
 		t.Errorf("got %q", got)
 	}
-	if got := Execute(context.Background(), call(chat.BashTool, `{"command":"echo hi"}`)); got != "hi\n[exit code 0]" {
+	if got := Execute(context.Background(), call(chat.BashTool, `{"command":"echo hi"}`)); got != "<stdout>\nhi\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
 		t.Errorf("got %q", got)
 	}
 }

@@ -77,8 +77,14 @@ replies are rendered as Markdown with Glamour; set
 Type a message and press Enter to send it. The status line counts elapsed
 seconds while waiting for the model. When the model calls `bash`, the command
 runs right away (2 minute timeout, output truncated to the last 30 kB).
-Its output is sent back, and the loop continues until the model answers without
-a tool call. Esc cancels a running request or command. Type `/help` for commands
+Stdout, stderr, and the exit status are returned separately in `<stdout>`,
+`<stderr>`, and `<exit_code>` sections. The loop continues until the model
+answers without a tool call. At startup, Kikka checks the OS release and looks
+up a small set of commands on `PATH`, probing their versions when possible.
+This non-exhaustive snapshot is included in the bash tool description sent to
+the model and shown by `/tools`. Only launch Kikka with a trusted `PATH`.
+
+Esc cancels a running request or command. Type `/help` for commands
 to edit the system message (`/system`), edit message text (`/edit N`), `/undo`
 and `/retry`.
 
@@ -103,6 +109,11 @@ JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
 completed operations also record `duration_ms`. Use `/log` to see the path.
 
 ## Sandbox
+
+By default, the bash tool description shown by `/tools` and sent to the model
+says Bash runs in a mostly read-only sandbox with no direct internet access.
+If you launch Kikka outside the sandbox, pass `--no-sandbox` to omit that
+notice. The flag only changes the description; it does not change isolation.
 
 `sandbox.sh` runs Bubblewrap (`bwrap`) in a separate network namespace. The
 directories you pass are mounted read-write, and the first is the starting

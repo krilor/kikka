@@ -43,12 +43,14 @@ Esc cancels a running request or command. The model's bash commands run automati
 
 // Config is what the TUI needs to run.
 type Config struct {
-	Provider chat.Provider
-	Log      *calllog.Logger
-	Model    string
-	System   string
-	Agents   string // Startup contents of .AGENTS.md, sent only in model requests.
-	Resume   *session.State
+	Provider        chat.Provider
+	Log             *calllog.Logger
+	Model           string
+	System          string
+	Agents          string // Startup contents of .AGENTS.md, sent only in model requests.
+	Resume          *session.State
+	BashEnvironment string // Startup snapshot of the shell environment.
+	NoSandbox       bool   // Omit the sandbox notice from the bash description.
 }
 
 type editTarget int
@@ -836,7 +838,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 	case "/help":
 		m.note(helpText)
 	case "/tools":
-		m.note(formatTools(chat.ToolDefinitions()))
+		m.note(formatTools(m.toolDefinitions()))
 	case "/log":
 		if m.cfg.Log == nil {
 			m.note("logging is disabled")
@@ -939,6 +941,10 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *model) toolDefinitions() []chat.ToolDef {
+	return chat.ToolDefinitions(m.cfg.BashEnvironment, m.cfg.NoSandbox)
+}
+
 // formatTools describes the tools registered by the harness, including their input schema.
 func formatTools(defs []chat.ToolDef) string {
 	if len(defs) == 0 {
@@ -997,7 +1003,7 @@ func (m *model) send() tea.Cmd {
 		Model:        m.modelID,
 		Instructions: m.system,
 		Input:        slices.Clone(m.msgs),
-		Tools:        chat.ToolDefinitions(),
+		Tools:        m.toolDefinitions(),
 		Include:      []string{"reasoning.encrypted_content"},
 	}
 	if m.cfg.Agents != "" {
