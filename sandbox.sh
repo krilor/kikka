@@ -7,21 +7,27 @@ die() {
 }
 
 usage() {
-    printf 'Usage: %s [--port PORT]... DIR [DIR ...] [-- COMMAND [ARG ...]]\n' "$0"
+    printf 'Usage: %s [--proxy PORT] [--port PORT]... DIR [DIR ...] [-- COMMAND [ARG ...]]\n' "$0"
 }
 
 ports=()
+proxy_port=
 directories=()
 while (($#)); do
     case $1 in
-        --port)
-            [[ ${2-} =~ ^[0-9]{1,5}$ ]] || die '--port requires a TCP port from 1 to 65535'
+        --port|--proxy)
+            [[ ${2-} =~ ^[0-9]{1,5}$ ]] || die "$1 requires a TCP port from 1 to 65535"
             port=$((10#$2))
-            ((port >= 1 && port <= 65535)) || die '--port requires a TCP port from 1 to 65535'
-            for existing in "${ports[@]}"; do
-                [[ $port != "$existing" ]] || die "duplicate port: $port"
-            done
-            ports+=("$port")
+            ((port >= 1 && port <= 65535)) || die "$1 requires a TCP port from 1 to 65535"
+            if [[ $1 == --proxy ]]; then
+                [[ -z $proxy_port ]] || die '--proxy can only be specified once'
+                proxy_port=$port
+            else
+                for existing in "${ports[@]}"; do
+                    [[ $port != "$existing" ]] || die "duplicate port: $port"
+                done
+                ports+=("$port")
+            fi
             shift 2
             ;;
         --)
@@ -45,6 +51,38 @@ while (($#)); do
     esac
 done
 ((${#directories[@]})) || die 'at least one directory is required'
+
+proxy_options=()
+if [[ -n $proxy_port ]]; then
+    # Reuse an explicit forward if it already covers the proxy.
+    proxy_forward=$proxy_port
+    for port in "${ports[@]}"; do
+        if [[ $port == "$proxy_port" ]]; then
+            proxy_forward=
+            break
+        fi
+    done
+    if [[ -n $proxy_forward ]]; then
+        ports+=("$proxy_forward")
+    fi
+
+    proxy_url="http://127.0.0.1:$proxy_port"
+    ca_bundle=/etc/ssl/certs/ca-certificates.crt
+    proxy_options=(
+        --ro-bind-try "$HOME/.mitmproxy/mitmproxy-ca.pem" "$ca_bundle"
+        --setenv HTTP_PROXY "$proxy_url"
+        --setenv HTTPS_PROXY "$proxy_url"
+        --setenv http_proxy "$proxy_url"
+        --setenv https_proxy "$proxy_url"
+        --setenv NO_PROXY "localhost,127.0.0.1"
+        --setenv no_proxy "localhost,127.0.0.1"
+        --unsetenv ALL_PROXY
+        --unsetenv all_proxy
+        --setenv NODE_USE_ENV_PROXY 1
+        --setenv NODE_EXTRA_CA_CERTS "$ca_bundle"
+        --setenv CURL_CA_BUNDLE "$ca_bundle"
+    )
+fi
 
 for port in "${ports[@]}"; do
     if ! timeout 2 /bin/bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$port" 2>/dev/null; then
@@ -119,21 +157,10 @@ bwrap --die-with-parent \
     --ro-bind-try "$HOME/go/pkg/mod" "$HOME/go/pkg/mod" \
     --bind-try "$HOME/.cache" "$HOME/.cache" \
     --ro-bind-try /home/linuxbrew/.linuxbrew /home/linuxbrew/.linuxbrew \
-    --ro-bind-try "$HOME/.mitmproxy/mitmproxy-ca.pem" "/etc/ssl/certs/ca-certificates.crt" \
     --proc /proc \
     --tmpfs /tmp \
     --setenv XDG_STATE_HOME "$state_home" \
-    --setenv HTTP_PROXY http://127.0.0.1:3128 \
-    --setenv HTTPS_PROXY http://127.0.0.1:3128 \
-    --setenv http_proxy http://127.0.0.1:3128 \
-    --setenv https_proxy http://127.0.0.1:3128 \
-    --setenv NO_PROXY "localhost,127.0.0.1" \
-    --setenv no_proxy "localhost,127.0.0.1" \
-    --unsetenv ALL_PROXY \
-    --unsetenv all_proxy \
-    --setenv NODE_USE_ENV_PROXY 1 \
-    --setenv NODE_EXTRA_CA_CERTS "/etc/ssl/certs/ca-certificates.crt" \
-    --setenv CURL_CA_BUNDLE "/etc/ssl/certs/ca-certificates.crt" \
+    "${proxy_options[@]}" \
     --bind-try "$HOME/.pi" "$HOME/.pi" \
     "${mounts[@]}" \
     --bind "$state_dir" "$state_dir" \

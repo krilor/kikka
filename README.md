@@ -78,23 +78,24 @@ persist on the host. It uses `XDG_STATE_HOME`, then `XDG_STATE_DIR`, then
 `~/.local/state`, and sets both variables to the chosen path inside the sandbox.
 
 ```sh
-./sandbox.sh --port 3128 --port 5432 . dir2
+./sandbox.sh --proxy 3128 --port 5432 . dir2
 ./sandbox.sh --port 5432 . -- psql -h 127.0.0.1 -p 5432
 ```
 
-Each `--port` requires a TCP service already listening on the host's
+Each `--port` or `--proxy` requires a TCP service already listening on the host's
 `127.0.0.1`. If any requested port is inactive, the sandbox does not start.
 Port forwarding requires `socat` and `XDG_RUNTIME_DIR` set to an existing
 absolute directory. The script creates a private subdirectory there with a
 Unix socket for each port (for example, `3128.sock`) and removes it on exit.
 Only that subdirectory is mounted for forwarding, keeping each service
 reachable at the same loopback address and port inside the sandbox. Without
-`--port`, neither `socat` nor `XDG_RUNTIME_DIR` is required.
+`--port` or `--proxy`, neither `socat` nor `XDG_RUNTIME_DIR` is required.
 `socat` output is suppressed; the launcher still reports bridge startup failures.
 
-`just run` forwards port 3128 and configures the harness to use mitmproxy for
-HTTP and HTTPS. The standalone script forwards ports but does not configure a
-proxy.
+`--proxy PORT` forwards that port and configures HTTP and HTTPS clients in the
+sandbox to use `http://127.0.0.1:PORT`. You don't need a separate `--port` for
+the proxy. Without `--proxy`, the launcher leaves proxy settings untouched.
+`just run` and `just sandkasse` use `--proxy 3128` for mitmproxy.
 
 ### Mitmproxy
 

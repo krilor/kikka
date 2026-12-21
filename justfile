@@ -8,7 +8,7 @@ init:
 run *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    exec ./sandbox.sh --port 3128 . -- go run ./cmd/kikka "$@"
+    exec ./sandbox.sh --proxy 3128 . -- go run ./cmd/kikka "$@"
 
 # install kikka, sandkasse, and proxy to ~/.local
 install:
@@ -37,4 +37,4 @@ proxy *args:
     exec ./proxy.sh "$@"
 
 sandkasse:
-    ./sandbox.sh --port 3128 .
+    ./sandbox.sh --proxy 3128 .
