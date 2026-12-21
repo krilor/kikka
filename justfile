@@ -8,7 +8,7 @@ init:
 run *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    exec ./sandbox.sh --proxy 3128 . -- go run ./cmd/kikka "$@"
+    exec ./sandbox.sh --proxy 3128 . -- env KIKKA_LAUNCHER=just go run ./cmd/kikka "$@"
 
 # install kikka, sandkasse, and proxy to ~/.local
 install:

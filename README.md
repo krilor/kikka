@@ -55,14 +55,33 @@ trust your usual mitmproxy CA will not automatically trust this instance.
 On start you pick a model (default `gpt-6-luna`) from the ones served by
 `/chat/completions` or `/responses`. `/model` switches later.
 
-The conversation is shown with numbered messages. Assistant replies are rendered
-as Markdown with Glamour. Set `GLAMOUR_STYLE=light` for a light terminal.
+The conversation is shown with numbered rows. Assistant text starts expanded;
+tool calls and results start collapsed. When an assistant reply includes both
+text and tool calls, they appear on separate rows. From an empty composer,
+press ↑ to select the newest row, then use ↑/↓ to browse or Page Up /
+Page Down to move a page at a time. Space toggles the selected assistant or
+tool message, `dd` deletes
+the selected message, and `i` loads its text into the editor (tool call rows
+are not editable). `o` / `O` opens a blank editor to
+insert a user message below / above the selection without sending a request.
+`cc` clears the selected message in the editor. Press Enter to save or Esc to
+cancel. Tool calls and their results stay together when inserting or deleting.
+Press Esc or ↓ past the newest message to return to the composer. Expanded
+replies are rendered as Markdown with Glamour; set
+`GLAMOUR_STYLE=light` for a light terminal.
 Type a message and press Enter to send it. When the model calls `bash`, the
 command runs right away (2 minute timeout, output truncated to the last 30 kB).
 Its output is sent back, and the loop continues until the model answers without
 a tool call. Esc cancels a running request or command. Type `/help` for commands
-to edit the system message (`/system`), edit any message (`/edit N`), `/undo`
+to edit the system message (`/system`), edit message text (`/edit N`), `/undo`
 and `/retry`.
+
+On exit, Kikka saves the conversation, selected model, system message, and any
+unsent message in the composer. It prints a command such as `kikka --resume ID`
+(or `just run --resume ID` if started with `just run`). Run it from the same
+working directory to continue. Sessions live in `$XDG_STATE_HOME/kikka/sessions`
+(default `~/.local/state/kikka/sessions`). Pending tool calls do not run on
+resume; use `/retry` if you want to run them.
 
 Every model request/response (raw bodies) and tool call/result is appended to a
 JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default

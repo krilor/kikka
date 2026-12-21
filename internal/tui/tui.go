@@ -17,6 +17,7 @@ import (
 
 	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/chat"
+	"github.com/krilor/kikka/internal/session"
 	"github.com/krilor/kikka/internal/tools"
 )
 
@@ -28,8 +29,13 @@ const helpText = `commands:
   /model [id]     list models, or switch model
   /log            show the log file path
   /quit           exit
-Enter sends, ctrl+j inserts a newline, ctrl+r opens the slash-command palette, esc cancels a running request or
-command, pgup/pgdn scroll. The model's bash commands run automatically. Start a message with // to send a literal leading slash.`
+Assistant text starts expanded. Tool calls and results start collapsed and appear on separate rows.
+Press ↑ from an empty composer to browse with ↑/↓ or pgup/pgdn. Space toggles a message, dd deletes, and i edits.
+o/O opens a blank message below/above the selection; cc clears the selected message for editing.
+New messages are inserted as user messages without sending a request. Tool calls and their results stay together.
+Deleting a tool call or result removes the whole call/result group. Esc or ↓ past the newest message returns to composing.
+Enter sends, ctrl+j inserts a newline, ctrl+r opens the slash-command palette, pgup/pgdn scroll, and ctrl+c quits.
+Esc cancels a running request or command. The model's bash commands run automatically. Start a message with // to send a literal leading slash.`
 
 // Config is what the TUI needs to run.
 type Config struct {
@@ -37,6 +43,7 @@ type Config struct {
 	Log      *calllog.Logger
 	Model    string
 	System   string
+	Resume   *session.State
 }
 
 type editTarget int
@@ -45,6 +52,7 @@ const (
 	editNone editTarget = iota
 	editSystem
 	editMessage
+	insertMessage
 )
 
 type completionMsg struct {
@@ -91,6 +99,11 @@ type model struct {
 	searchQuery  string
 	searchCursor int
 
+	selected     int          // One-based row selection; zero focuses the composer.
+	toggled      map[int]bool // Rows whose expansion differs from the default.
+	messageLines []int        // Header line for each transcript row.
+	pendingOp    string
+
 	edit    editTarget
 	editIdx int
 
@@ -132,14 +145,45 @@ func New(cfg Config) tea.Model {
 	ta.SetHeight(5)
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+j", "alt+enter", "shift+enter"))
 	ta.Focus()
-	return &model{
+	m := &model{
 		cfg:     cfg,
 		modelID: cfg.Model,
 		system:  cfg.System,
 		picking: true,
+		toggled: make(map[int]bool),
 		ta:      ta,
 		vp:      viewport.New(),
 	}
+	if cfg.Resume != nil {
+		m.modelID, m.system = cfg.Resume.Model, cfg.Resume.System
+		for _, msg := range cfg.Resume.Messages {
+			m.appendMessage(msg)
+		}
+		m.ta.SetValue(cfg.Resume.Draft)
+	}
+	return m
+}
+
+// appendMessage splits mixed replies into a text message and a call message.
+// Keep all calls from the reply together so pending calls share one result group.
+func (m *model) appendMessage(msg chat.Message) {
+	if msg.Role == chat.Assistant && msg.Content != "" && len(msg.ToolCalls) != 0 {
+		m.msgs = append(m.msgs, chat.Message{Role: chat.Assistant, Content: msg.Content})
+		msg.Content = ""
+	}
+	m.msgs = append(m.msgs, msg)
+}
+
+// Session returns the state to save after the program exits.
+func (m *model) Session() session.State {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	state := session.State{Model: m.modelID, System: m.system, Messages: m.msgs}
+	if m.edit == editNone {
+		state.Draft = m.ta.Value()
+	}
+	return state
 }
 
 func (m *model) Init() tea.Cmd {
@@ -170,6 +214,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case modelsMsg:
 		m.modelsDone, m.modelsErr, m.models = true, msg.err, msg.models
 		m.cursor = m.firstSelectable()
+		if m.cfg.Resume != nil && msg.err == nil && m.cursor < len(m.models) {
+			if saved := m.models[m.cursor]; saved.Selectable && saved.ID == m.modelID {
+				m.finishPick(saved.ID)
+			}
+		}
 		return m, nil
 
 	case completionMsg:
@@ -177,8 +226,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.note(errStyle.Render("error: " + msg.err.Error()))
 		} else {
-			m.msgs = append(m.msgs, msg.resp.Message)
-			for _, tc := range msg.resp.Message.ToolCalls {
+			reply := msg.resp.Message
+			m.appendMessage(reply)
+			for _, tc := range reply.ToolCalls {
 				m.cfg.Log.Log("tool_call", tc)
 			}
 			if msg.resp.FinishReason != "" && msg.resp.FinishReason != "stop" && msg.resp.FinishReason != "tool_calls" {
@@ -205,10 +255,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.picking {
 			return m.pick(msg.String())
 		}
+		pendingOp := m.pendingOp
+		m.pendingOp = ""
 		switch msg.String() {
 		case "ctrl+r":
-			if !m.busy {
+			if !m.busy && m.edit == editNone {
 				m.searching, m.searchQuery, m.searchCursor = true, "", 0
+				if m.selected != 0 {
+					return m, m.focusComposer()
+				}
 			}
 			return m, nil
 		case "ctrl+c":
@@ -223,19 +278,30 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.edit = editNone
 				m.ta.Reset()
 				m.refresh()
+			} else if m.selected != 0 {
+				return m, m.focusComposer()
 			}
 			return m, nil
 		case "pgup":
-			m.vp.PageUp()
+			m.pageTranscript(-1)
 			return m, nil
 		case "pgdown":
-			m.vp.PageDown()
+			m.pageTranscript(1)
 			return m, nil
 		case "enter":
-			if m.busy {
+			if m.busy || m.selected != 0 {
 				return m, nil
 			}
 			return m.submit()
+		}
+		if m.selected != 0 {
+			return m, m.transcriptKey(msg.String(), pendingOp)
+		}
+		if msg.String() == "up" && m.edit == editNone && m.ta.Value() == "" && len(m.msgs) != 0 {
+			m.selected = len(m.msgs)
+			m.ta.Blur()
+			m.refresh()
+			return m, nil
 		}
 	}
 
@@ -243,6 +309,153 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.ta, cmd = m.ta.Update(msg)
 	cmds = append(cmds, cmd)
 	return m, tea.Batch(cmds...)
+}
+
+func (m *model) pageTranscript(direction int) {
+	oldTop := m.vp.YOffset()
+	m.vp.SetYOffset(oldTop + direction*m.vp.Height())
+	if m.selected == 0 {
+		return
+	}
+	top := m.vp.YOffset()
+	previous := m.selected
+	if top == oldTop {
+		if direction < 0 {
+			m.selected = 1
+		} else {
+			m.selected = len(m.msgs)
+		}
+	} else {
+		// Select the first header on the new page. Pages inside long expanded
+		// messages may have no headers; keep scrolling without snapping back.
+		i, _ := slices.BinarySearch(m.messageLines, top)
+		if i == len(m.messageLines) || m.messageLines[i] >= top+m.vp.Height() {
+			return
+		}
+		m.selected = i + 1
+	}
+	if m.selected != previous {
+		m.renderTranscript()
+	}
+}
+
+func (m *model) focusComposer() tea.Cmd {
+	m.selected = 0
+	m.refresh()
+	return m.ta.Focus()
+}
+
+func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
+	i := m.selected - 1
+	calls := len(m.msgs[i].ToolCalls) != 0
+	switch k {
+	case "up":
+		m.selected = max(1, m.selected-1)
+	case "down":
+		if m.selected == len(m.msgs) {
+			return m.focusComposer()
+		}
+		m.selected++
+	case "space":
+		if !collapsible(m.msgs[i]) {
+			return nil
+		}
+		if m.toggled[i] {
+			delete(m.toggled, i)
+		} else {
+			m.toggled[i] = true
+		}
+		if m.isExpanded(i) {
+			m.renderTranscript()
+			m.vp.SetYOffset(m.messageLines[m.selected-1])
+			return nil
+		}
+	case "i":
+		if m.busy || calls {
+			return nil
+		}
+		m.editMessage(i)
+		return m.focusComposer()
+	case "o", "O":
+		if m.busy {
+			return nil
+		}
+		start, end := m.messageGroup(i)
+		m.edit, m.editIdx = insertMessage, start
+		if k == "o" {
+			m.editIdx = end
+		}
+		m.ta.Reset()
+		return m.focusComposer()
+	case "c", "d":
+		if m.busy || (k == "c" && calls) {
+			return nil
+		}
+		if pendingOp != k {
+			m.pendingOp = k
+			return nil
+		}
+		if k == "c" {
+			m.edit, m.editIdx = editMessage, i
+			m.ta.Reset()
+			return m.focusComposer()
+		}
+		start, end := m.messageGroup(i)
+		for j := start; j < end; j++ {
+			m.cfg.Log.Log("message_delete", map[string]any{"index": j + 1, "message": m.msgs[j]})
+		}
+		m.removeMessages(start, end)
+		if len(m.msgs) == 0 {
+			return m.focusComposer()
+		}
+		m.selected = min(start+1, len(m.msgs))
+	default:
+		return nil
+	}
+	m.refresh()
+	return nil
+}
+
+// Keep an assistant's tool calls and their results together when inserting or deleting.
+func (m *model) messageGroup(i int) (start, end int) {
+	start = i
+	for start > 0 && m.msgs[start].Role == chat.Tool {
+		start--
+	}
+	if len(m.msgs[start].ToolCalls) == 0 {
+		return i, i + 1
+	}
+	end = start + 1
+	for end < len(m.msgs) && m.msgs[end].Role == chat.Tool {
+		end++
+	}
+	return start, end
+}
+
+func (m *model) removeMessages(start, end int) {
+	m.msgs = slices.Delete(m.msgs, start, end)
+	m.shiftToggles(start, end, 0)
+}
+
+// shiftToggles updates row state after replacing [start, end) with count messages.
+func (m *model) shiftToggles(start, end, count int) {
+	next := make(map[int]bool, len(m.toggled))
+	for i := range m.toggled {
+		switch {
+		case i >= end:
+			i += count - (end - start)
+		case i >= start:
+			continue
+		}
+		next[i] = true
+	}
+	m.toggled = next
+}
+
+func (m *model) editMessage(i int) {
+	m.edit, m.editIdx = editMessage, i
+	m.ta.SetValue(m.msgs[i].Content)
+	m.ta.CursorEnd()
 }
 
 // fuzzyScore returns a subsequence score, favoring contiguous and early matches.
@@ -462,6 +675,15 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		m.msgs[m.editIdx].Content = text
 		m.cfg.Log.Log("message_edit", map[string]any{"index": m.editIdx + 1, "content": text})
 		m.edit = editNone
+	case m.edit == insertMessage:
+		if text == "" {
+			return m, nil
+		}
+		m.shiftToggles(m.editIdx, m.editIdx, 1)
+		msg := chat.Message{Role: chat.User, Content: text}
+		m.msgs = slices.Insert(m.msgs, m.editIdx, msg)
+		m.cfg.Log.Log("message_insert", map[string]any{"index": m.editIdx + 1, "message": msg})
+		m.edit = editNone
 	case strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "//"):
 		return m.command(text)
 	default:
@@ -515,20 +737,23 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 			m.note(errStyle.Render("usage: /edit N, where N is a message number"))
 			break
 		}
-		m.edit, m.editIdx = editMessage, n-1
-		m.ta.SetValue(m.msgs[n-1].Content)
+		if len(m.msgs[n-1].ToolCalls) != 0 {
+			m.note(errStyle.Render("tool call rows cannot be edited"))
+			break
+		}
+		m.editMessage(n - 1)
 	case "/undo":
 		if len(m.msgs) == 0 {
 			m.note("nothing to undo")
 			break
 		}
 		last := m.msgs[len(m.msgs)-1]
-		m.msgs = m.msgs[:len(m.msgs)-1]
+		m.removeMessages(len(m.msgs)-1, len(m.msgs))
 		m.cfg.Log.Log("undo", last)
 	case "/retry":
 		if n := len(m.msgs); n > 0 && m.msgs[n-1].Role == chat.Assistant && len(chat.Pending(m.msgs)) == 0 {
 			m.cfg.Log.Log("undo", m.msgs[n-1])
-			m.msgs = m.msgs[:n-1]
+			m.removeMessages(n-1, n)
 		}
 		if len(m.msgs) == 0 {
 			m.note(errStyle.Render("nothing to retry"))
@@ -593,32 +818,93 @@ func (m *model) send() tea.Cmd {
 func (m *model) layout() {
 	m.ta.SetWidth(m.width)
 	m.vp.SetWidth(m.width)
-	// header, status line, help line
-	m.vp.SetHeight(max(m.height-m.ta.Height()-3, 1))
+	// Reserve room for the header, status, composer, and wrapped key hints.
+	m.vp.SetHeight(max(m.height-m.ta.Height()-2-lipgloss.Height(m.keyHints()), 1))
+}
+
+func (m *model) renderTranscript() {
+	text, lines := m.transcript()
+	m.messageLines = lines
+	m.vp.SetContent(text)
 }
 
 func (m *model) refresh() {
-	m.vp.SetContent(m.transcript())
-	m.vp.GotoBottom()
+	m.renderTranscript()
+	if m.selected == 0 {
+		m.vp.GotoBottom()
+	} else {
+		m.vp.EnsureVisible(m.messageLines[m.selected-1], 0, 0)
+	}
 }
 
-func (m *model) transcript() string {
+func collapsible(msg chat.Message) bool {
+	return msg.Role == chat.Assistant || msg.Role == chat.Tool
+}
+
+func (m *model) isExpanded(i int) bool {
+	msg := m.msgs[i]
+	defaultExpanded := msg.Role == chat.Assistant && len(msg.ToolCalls) == 0
+	return defaultExpanded != m.toggled[i]
+}
+
+func messageType(msg chat.Message) string {
+	if len(msg.ToolCalls) != 0 {
+		label := "tool call"
+		if len(msg.ToolCalls) > 1 {
+			label = "tool calls"
+		}
+		var names []string
+		for _, call := range msg.ToolCalls {
+			name := call.Function.Name
+			if name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+		if len(names) != 0 {
+			label += " (" + strings.Join(names, ", ") + ")"
+		}
+		return label
+	}
+	if msg.Role == chat.Tool {
+		return "tool result"
+	}
+	return string(msg.Role)
+}
+
+func (m *model) transcript() (string, []int) {
 	w := max(m.width, 20)
 	wrap := lipgloss.NewStyle().Width(w)
 	var b strings.Builder
+	lines := make([]int, 0, len(m.msgs))
+	line, offset := 0, 0
 
 	fmt.Fprintf(&b, "%s\n%s\n\n", roleStyle[chat.System].Render("[system]"), wrap.Render(m.system))
 	for i, msg := range m.msgs {
-		label := fmt.Sprintf("[%d] %s", i+1, msg.Role)
-		if msg.Role == chat.Tool {
-			label = fmt.Sprintf("[%d] tool result", i+1)
+		// The viewport treats both CR and LF as line breaks.
+		block := b.String()[offset:]
+		line += strings.Count(block, "\n") + strings.Count(block, "\r")
+		offset = b.Len()
+		lines = append(lines, line)
+
+		label := fmt.Sprintf("[%d] %s", i+1, messageType(msg))
+		prefix := "  "
+		if m.selected == i+1 {
+			prefix = "> "
 		}
-		fmt.Fprintf(&b, "%s\n", roleStyle[msg.Role].Render(label))
-		if msg.Content != "" {
+		if collapsible(msg) {
+			if !m.isExpanded(i) {
+				fmt.Fprintf(&b, "%s %s\n", roleStyle[msg.Role].Render(prefix+label), dim.Render("▸ collapsed"))
+				continue
+			}
+			label += " ▾"
+		}
+		fmt.Fprintf(&b, "%s\n", roleStyle[msg.Role].Render(prefix+label))
+		if len(msg.ToolCalls) != 0 {
+			for _, tc := range msg.ToolCalls {
+				fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Function.Name+": ")+tc.Describe()))
+			}
+		} else if msg.Content != "" {
 			fmt.Fprintln(&b, m.renderContent(msg, wrap))
-		}
-		for _, tc := range msg.ToolCalls {
-			fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Function.Name+": ")+tc.Describe()))
 		}
 		b.WriteString("\n")
 	}
@@ -628,7 +914,7 @@ func (m *model) transcript() string {
 	for _, n := range m.notes {
 		fmt.Fprintf(&b, "%s\n", wrap.Render(n))
 	}
-	return b.String()
+	return b.String(), lines
 }
 
 func (m *model) renderContent(msg chat.Message, wrap lipgloss.Style) string {
@@ -646,14 +932,32 @@ func (m *model) status() string {
 		return "editing system message (enter saves, esc cancels)"
 	case editMessage:
 		return fmt.Sprintf("editing message %d (enter saves, esc cancels)", m.editIdx+1)
+	case insertMessage:
+		return fmt.Sprintf("inserting user message at %d (enter saves, esc cancels)", m.editIdx+1)
 	}
 	if m.busy {
 		return m.activity
+	}
+	if m.selected != 0 {
+		switch m.pendingOp {
+		case "c":
+			return fmt.Sprintf("press c again to clear message %d for editing", m.selected)
+		case "d":
+			return fmt.Sprintf("press d again to delete message %d", m.selected)
+		}
+		return fmt.Sprintf("selected message %d", m.selected)
 	}
 	if len(chat.Pending(m.msgs)) > 0 {
 		return "tool calls pending: /retry runs them, /undo drops them"
 	}
 	return "your message"
+}
+
+func (m *model) keyHints() string {
+	const hints = "↑/↓ browse (↑ from empty input) · pgup/pgdn page · space expand/collapse\n" +
+		"dd delete · i edit · o/O insert below/above · cc clear and edit\n" +
+		"esc back/cancel · enter send/save · ctrl+j newline · ctrl+r commands · /help"
+	return dim.Render(lipgloss.Wrap(hints, max(1, m.width), ""))
 }
 
 func (m *model) View() tea.View {
@@ -671,7 +975,6 @@ func (m *model) View() tea.View {
 	if m.cfg.Log != nil {
 		header += dim.Render(" · log " + m.cfg.Log.Path())
 	}
-	help := dim.Render("enter send · ctrl+j newline · ctrl+r commands · pgup/pgdn scroll · /help · ctrl+c quit")
 	status := roleStyle[chat.Tool].Render(m.status())
 
 	v := tea.NewView(strings.Join([]string{
@@ -679,7 +982,7 @@ func (m *model) View() tea.View {
 		m.vp.View(),
 		lipgloss.NewStyle().MaxWidth(m.width).Render(status),
 		m.ta.View(),
-		help,
+		m.keyHints(),
 	}, "\n"))
 	v.AltScreen = true
 	return v

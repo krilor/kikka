@@ -5,11 +5,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/copilot"
+	"github.com/krilor/kikka/internal/session"
 	"github.com/krilor/kikka/internal/tui"
 )
 
@@ -26,7 +29,18 @@ func run() (err error) {
 	model := flag.String("model", "gpt-6-luna", "model preselected in the picker")
 	system := flag.String("system", defaultSystem, "initial system message")
 	logDir := flag.String("log-dir", calllog.DefaultDir(), "directory for call logs")
+	resume := flag.String("resume", "", "resume a saved session by ID")
 	flag.Parse()
+
+	sessionDir := filepath.Join(filepath.Dir(calllog.DefaultDir()), "sessions")
+	var saved *session.State
+	if *resume != "" {
+		state, loadErr := session.Load(sessionDir, *resume)
+		if loadErr != nil {
+			return fmt.Errorf("load session: %w", loadErr)
+		}
+		saved = &state
+	}
 
 	log, err := calllog.Open(*logDir)
 	if err != nil {
@@ -38,11 +52,38 @@ func run() (err error) {
 		}
 	}()
 
-	_, err = tea.NewProgram(tui.New(tui.Config{
+	final, err := tea.NewProgram(tui.New(tui.Config{
 		Provider: copilot.New(log),
 		Log:      log,
 		Model:    *model,
 		System:   *system,
+		Resume:   saved,
 	})).Run()
+	if m, ok := final.(interface{ Session() session.State }); ok {
+		state := m.Session()
+		if err == nil || errors.Is(err, tea.ErrInterrupted) {
+			id, saveErr := session.Save(sessionDir, *resume, state)
+			if saveErr != nil {
+				return fmt.Errorf("save session: %w", saveErr)
+			}
+			fmt.Println("Resume this session with:")
+			fmt.Println("  " + resumeCommand(os.Args[0], os.Getenv("KIKKA_LAUNCHER"), id))
+			return nil
+		}
+	}
 	return err
+}
+
+func resumeCommand(executable, launcher, id string) string {
+	if launcher == "just" {
+		return "just run --resume " + id
+	}
+	// Quote paths containing shell syntax, while keeping common names readable.
+	if strings.ContainsFunc(executable, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') &&
+			(r < '0' || r > '9') && !strings.ContainsRune("_./-", r)
+	}) {
+		executable = "'" + strings.ReplaceAll(executable, "'", "'\"'\"'") + "'"
+	}
+	return executable + " --resume " + id
 }

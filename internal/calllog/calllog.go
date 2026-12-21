@@ -21,7 +21,7 @@ func Open(dir string) (*Logger, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	name := time.Now().UTC().Format("20060102T150405Z") + ".jsonl"
+	name := time.Now().UTC().Format("20060102T150405.000000000Z") + ".jsonl"
 	path := filepath.Join(dir, name)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
