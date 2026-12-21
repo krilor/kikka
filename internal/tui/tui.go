@@ -28,6 +28,7 @@ const helpText = `commands:
   /undo           remove the last message
   /retry          ask the model again (or run pending tool calls)
   /model [id]     list models, or switch model
+  /clear          start a new session and choose a model
   /log            show the log file path
   /quit           exit
 Assistant text starts expanded. Tool calls and results start collapsed and appear on separate rows.
@@ -87,6 +88,7 @@ var slashCommands = []slashCommand{
 	{"/undo", "Remove the last message"},
 	{"/retry", "Ask the model again or run pending tool calls"},
 	{"/model", "List or switch models"},
+	{"/clear", "Start a new session and choose a model"},
 	{"/log", "Show the log file path"},
 	{"/quit", "Exit kikka"},
 }
@@ -115,10 +117,11 @@ type model struct {
 	editIdx int
 
 	// The model picker is shown on start until a model is chosen.
-	picking    bool
-	modelsDone bool
-	modelsErr  error
-	cursor     int
+	picking         bool
+	pickerCanCancel bool
+	modelsDone      bool
+	modelsErr       error
+	cursor          int
 
 	busy        bool
 	activity    string
@@ -638,8 +641,15 @@ func (m *model) paletteView() string {
 // pick handles a key press in the model picker.
 func (m *model) pick(k string) (tea.Model, tea.Cmd) {
 	switch k {
-	case "ctrl+c", "esc", "q":
+	case "ctrl+c":
 		return m, tea.Quit
+	case "esc", "q":
+		if m.pickerCanCancel {
+			m.picking, m.pickerCanCancel = false, false
+			m.refresh()
+		} else {
+			return m, tea.Quit
+		}
 	case "up", "k":
 		m.moveCursor(-1)
 	case "down", "j":
@@ -699,14 +709,18 @@ func (m *model) modelRow(i int) string {
 }
 
 func (m *model) finishPick(id string) {
-	m.modelID, m.picking = id, false
+	m.modelID, m.picking, m.pickerCanCancel = id, false, false
 	m.cfg.Log.Log("model_set", id)
 	m.refresh()
 }
 
 func (m *model) pickerView() string {
 	var b strings.Builder
-	b.WriteString(bold.Render("Select a model") + dim.Render(" (only models served by /chat/completions or /responses can be selected)") + "\n\n")
+	title := "Select a model"
+	if m.pickerCanCancel {
+		title = "New session · select a model"
+	}
+	b.WriteString(bold.Render(title) + dim.Render(" (only models served by /chat/completions or /responses can be selected)") + "\n\n")
 	switch {
 	case !m.modelsDone:
 		b.WriteString(dim.Render("loading models…") + "\n")
@@ -875,6 +889,27 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		}
 		m.refresh()
 		return m, m.advance()
+	case "/clear":
+		if m.busy {
+			m.note(errStyle.Render("cannot clear while a request or command is running"))
+			break
+		}
+		clearedCount := len(m.msgs)
+		m.msgs = nil
+		m.notes = nil
+		m.toggled = make(map[int]bool)
+		m.selected = 0
+		m.pendingOp = ""
+		m.edit = editNone
+		m.systemTiming = chat.Timing{At: time.Now()}
+		m.resetComposer()
+		m.cursor = m.firstSelectable()
+		m.picking, m.pickerCanCancel = true, true
+		if m.cfg.Log != nil {
+			m.cfg.Log.Log("session_clear", map[string]any{"model": m.modelID, "messages": clearedCount})
+		}
+		m.refresh()
+		return m, nil
 	case "/model":
 		switch {
 		case arg == "":

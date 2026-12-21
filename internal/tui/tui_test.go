@@ -638,3 +638,22 @@ func TestModelWaitCounter(t *testing.T) {
 	}
 	m.cancel()
 }
+
+func TestClearStartsNewSessionAndOpensModelPicker(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "system")
+	m.msgs = []chat.Item{chat.TextMessage(chat.User, "old conversation")}
+	m.ta.SetValue("unsent draft")
+
+	typeAndEnter(t, m, "/clear")
+	if !m.picking || !m.pickerCanCancel || len(m.msgs) != 0 || m.ta.Value() != "" {
+		t.Fatalf("clear state: picking=%v cancelable=%v messages=%d draft=%q", m.picking, m.pickerCanCancel, len(m.msgs), m.ta.Value())
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.picking || m.modelID != "m2" {
+		t.Fatalf("after picking model: picking=%v model=%q", m.picking, m.modelID)
+	}
+	if m.system != "system" {
+		t.Fatalf("clear changed system message: %q", m.system)
+	}
+}
