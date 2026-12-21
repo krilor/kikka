@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -186,5 +188,50 @@ func TestPickerRefusesUnselectableModel(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !m.picking {
 		t.Error("unselectable model was selected")
+	}
+}
+
+func TestTranscriptRendersAssistantMarkdownOnly(t *testing.T) {
+	t.Setenv("GLAMOUR_STYLE", "dark")
+	const reply = "**assistant text**\n\n```go\nfmt.Println(42)\n```"
+	fp := &fakeProvider{reply: chat.Response{Message: chat.Message{Role: chat.Assistant, Content: reply}}}
+	m := newPicked(fp, "**system text**")
+	typeAndEnter(t, m, "**user text**")
+	m.msgs = append(m.msgs, chat.Message{Role: chat.Tool, Content: "**tool output**"})
+
+	got := m.transcript()
+	for _, want := range []string{"**system text**", "**user text**", "**tool output**", "assistant text", "Println"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("transcript missing %q", want)
+		}
+	}
+	if strings.Contains(got, "**assistant text**") || strings.Contains(got, "```") {
+		t.Errorf("transcript contains raw assistant Markdown: %q", got)
+	}
+
+	typeAndEnter(t, m, "/edit 2")
+	if got := m.ta.Value(); got != reply {
+		t.Errorf("editor = %q, want original Markdown %q", got, reply)
+	}
+}
+
+func TestAssistantMarkdownReflowsOnResize(t *testing.T) {
+	t.Setenv("GLAMOUR_STYLE", "dark")
+	m := newPicked(&fakeProvider{}, "")
+	m.msgs = []chat.Message{{Role: chat.Assistant, Content: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"}}
+	wide := m.transcript()
+	m.Update(tea.WindowSizeMsg{Width: 30, Height: 30})
+	narrow := m.transcript()
+	if strings.Count(narrow, "\n") <= strings.Count(wide, "\n") || !strings.Contains(narrow, "lambda") {
+		t.Errorf("reply did not reflow on resize: %q", narrow)
+	}
+}
+
+func TestAssistantMarkdownFallsBackWhenStyleIsUnavailable(t *testing.T) {
+	t.Setenv("GLAMOUR_STYLE", filepath.Join(t.TempDir(), "missing.json"))
+	m := newPicked(&fakeProvider{}, "")
+	m.msgs = []chat.Message{{Role: chat.Assistant, Content: "**raw reply**"}}
+	if got := m.transcript(); !strings.Contains(got, "**raw reply**") {
+		t.Errorf("transcript missing raw reply: %q", got)
 	}
 }

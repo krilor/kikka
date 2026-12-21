@@ -12,6 +12,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2"
 	"charm.land/lipgloss/v2"
 
 	"github.com/krilor/kikka/internal/calllog"
@@ -87,6 +88,8 @@ type model struct {
 	vp     viewport.Model
 	width  int
 	height int
+
+	markdown *glamour.TermRenderer
 }
 
 var (
@@ -132,6 +135,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		if msg.Width != m.width && msg.Width > 0 {
+			// An unavailable style leaves the plain-text transcript usable.
+			m.markdown, _ = glamour.NewTermRenderer(
+				glamour.WithEnvironmentConfig(),
+				glamour.WithWordWrap(msg.Width),
+			)
+		}
 		m.width, m.height = msg.Width, msg.Height
 		m.layout()
 		m.refresh()
@@ -468,7 +478,7 @@ func (m *model) transcript() string {
 		}
 		fmt.Fprintf(&b, "%s\n", roleStyle[msg.Role].Render(label))
 		if msg.Content != "" {
-			fmt.Fprintf(&b, "%s\n", wrap.Render(msg.Content))
+			fmt.Fprintln(&b, m.renderContent(msg, wrap))
 		}
 		for _, tc := range msg.ToolCalls {
 			fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Function.Name+": ")+tc.Describe()))
@@ -482,6 +492,15 @@ func (m *model) transcript() string {
 		fmt.Fprintf(&b, "%s\n", wrap.Render(n))
 	}
 	return b.String()
+}
+
+func (m *model) renderContent(msg chat.Message, wrap lipgloss.Style) string {
+	if msg.Role == chat.Assistant && m.markdown != nil {
+		if rendered, err := m.markdown.Render(msg.Content); err == nil {
+			return strings.Trim(rendered, "\n")
+		}
+	}
+	return wrap.Render(msg.Content)
 }
 
 func (m *model) status() string {

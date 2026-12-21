@@ -55,12 +55,14 @@ trust your usual mitmproxy CA will not automatically trust this instance.
 On start you pick a model (default `gpt-6-luna`) from the ones served by
 `/chat/completions` or `/responses`. `/model` switches later.
 
-The conversation is shown with numbered messages. Type a message and press
-Enter to send it. When the model calls `bash`, the command runs right away
-(2 minute timeout, output truncated to the last 30 kB), its output is sent back
-and the loop continues until the model answers without a tool call. Esc cancels
-a running request or command. Type `/help` for commands to edit the system
-message (`/system`), edit any message (`/edit N`), `/undo` and `/retry`.
+The conversation is shown with numbered messages. Assistant replies are rendered
+as Markdown with Glamour. Set `GLAMOUR_STYLE=light` for a light terminal.
+Type a message and press Enter to send it. When the model calls `bash`, the
+command runs right away (2 minute timeout, output truncated to the last 30 kB).
+Its output is sent back, and the loop continues until the model answers without
+a tool call. Esc cancels a running request or command. Type `/help` for commands
+to edit the system message (`/system`), edit any message (`/edit N`), `/undo`
+and `/retry`.
 
 Every model request/response (raw bodies) and tool call/result is appended to a
 JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
