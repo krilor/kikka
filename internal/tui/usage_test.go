@@ -26,8 +26,13 @@ func TestResponseUsageVisibleOnCollapsedRowsAndInSessionTotal(t *testing.T) {
 	m.toggled[1] = true // Collapse the assistant reply; tool calls start collapsed.
 	text, _ := m.transcript()
 	text = ansi.Strip(text)
-	for _, want := range []string{"assistant  1.45k(78%)/145 ▸ collapsed", "tool call (bash) [id: c1]  550(0%)/5 ▸ collapsed"} {
-		if strings.Count(text, want) != 1 {
+	rows := strings.Split(text, "\n")
+	for i, row := range rows {
+		rows[i] = strings.Join(strings.Fields(row), " ")
+	}
+	compact := strings.Join(rows, "\n")
+	for _, want := range []string{"assistant ▸ 1.45k(78%)/145", "tool call (bash) [id: c1] ▸ 550(0%)/5"} {
+		if strings.Count(compact, want) != 1 {
 			t.Errorf("expected one collapsed row with %q in %s", want, text)
 		}
 	}

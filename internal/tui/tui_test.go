@@ -143,23 +143,23 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	if m.msgs[3].Timing.At.Before(m.msgs[2].Timing.At) || m.msgs[3].Timing.Elapsed <= 0 {
 		t.Errorf("unexpected tool execution timing: %v", m.msgs[3].Timing)
 	}
-	text := m.vp.GetContent()
+	text := strings.Join(strings.Fields(ansi.Strip(m.vp.GetContent())), " ")
 	for _, want := range []string{"[2] assistant ▾", "I will use a tool", "[3] tool call (bash) [execution] [id: c1]", "[4] tool result [id: c1]", "[5] assistant ▾", "done"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("transcript missing %q", want)
 		}
 	}
-	if strings.Count(text, "collapsed") != 2 || strings.Contains(text, "<exit_code>0</exit_code>") ||
+	if strings.Count(text, "▸") != 2 || strings.Contains(text, "<exit_code>0</exit_code>") ||
 		strings.Contains(text, "echo hello") {
 		t.Fatalf("call arguments and output should be collapsed: %q", text)
 	}
 	press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace)
-	if text := m.vp.GetContent(); !strings.Contains(text, "[4] tool result [id: c1] ▾") ||
+	if text := strings.Join(strings.Fields(ansi.Strip(m.vp.GetContent())), " "); !strings.Contains(text, "[4] tool result [id: c1] ▾") ||
 		!strings.Contains(text, "<exit_code>0</exit_code>") || strings.Contains(text, "echo hello") {
 		t.Fatalf("expanding a result should not open its call: %q", text)
 	}
 	press(m, tea.KeySpace, tea.KeyUp, tea.KeySpace)
-	if text := m.vp.GetContent(); !strings.Contains(text, "[3] tool call (bash) [execution] [id: c1] ▾") ||
+	if text := strings.Join(strings.Fields(ansi.Strip(m.vp.GetContent())), " "); !strings.Contains(text, "[3] tool call (bash) [execution] [id: c1] ▾") ||
 		!strings.Contains(text, "echo hello") || !strings.Contains(text, "I will use a tool") ||
 		strings.Contains(text, "<exit_code>0</exit_code>") {
 		t.Fatalf("expanding a call should not open its result: %q", text)
@@ -448,7 +448,7 @@ func TestBrowseAndToggleReply(t *testing.T) {
 	m := newPicked(fp, "")
 	m.markdown = nil
 	typeAndEnter(t, m, "question")
-	if got := m.View().Content; !strings.Contains(got, "more text") || strings.Contains(got, "collapsed") {
+	if got := m.View().Content; !strings.Contains(got, "more text") || strings.Contains(got, "▸") {
 		t.Fatalf("reply should be expanded by default: %q", got)
 	}
 	for _, hint := range []string{"↑/↓ browse", "space expand/collapse", "dd delete", "i edit", "o/O insert below/above", "cc clear and edit"} {
@@ -530,7 +530,7 @@ func TestRetriedReplyStartsExpanded(t *testing.T) {
 	if len(fp.reqs) != 2 || len(fp.reqs[1].Input) != 1 || fp.reqs[1].Input[0].Role != chat.User {
 		t.Fatalf("retry should remove all items in the previous reply: %+v", fp.reqs)
 	}
-	if got := m.vp.GetContent(); !strings.Contains(got, "replacement reply") || strings.Contains(got, "collapsed") {
+	if got := m.vp.GetContent(); !strings.Contains(got, "replacement reply") || strings.Contains(got, "▸") {
 		t.Fatalf("replacement reply should start expanded even if the previous one was collapsed: %q", got)
 	}
 }
@@ -827,7 +827,7 @@ func TestToolSummaryIsAsynchronousAndDisplayOnly(t *testing.T) {
 	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"execution"}`}
 	fp := &fakeProvider{}
 	m := newPicked(fp, "sys")
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m.cfg.SummarizeTool = func(got chat.FunctionCall) string {
 		if got != call {
 			t.Errorf("summarized %+v; want %+v", got, call)
@@ -852,7 +852,9 @@ func TestToolSummaryIsAsynchronousAndDisplayOnly(t *testing.T) {
 	}
 	m.msgs = append(m.msgs, chat.ToolResult(result.callID, result.output))
 	m.Update(batch[1]())
-	if got := ansi.Strip(m.vp.GetContent()); !strings.Contains(got, "tool call (bash) [execution] [id: c1] — "+title) || strings.Contains(got, "echo hello") || strings.Count(got, title) != 1 {
+	got := ansi.Strip(m.vp.GetContent())
+	callRow := strings.Split(got, "\n")[m.messageLines[0]]
+	if !strings.Contains(callRow, " — "+title) || strings.Contains(got, "echo hello") || strings.Count(got, title) != 1 {
 		t.Fatalf("expected the summary only in the collapsed call title: %q", got)
 	}
 	press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace)

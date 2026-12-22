@@ -1258,6 +1258,32 @@ func messageType(item chat.Item) string {
 	}
 }
 
+func messageLabel(number int, msg chat.Item) string {
+	label := fmt.Sprintf("[%d] %s", number, messageType(msg))
+	if msg.Type == chat.FunctionCallItem {
+		call := msg.Call()
+		if intent := call.Intent(); intent != "" {
+			label += " [" + string(intent) + "]"
+		}
+		if call.Name == minion.Tool {
+			var args struct {
+				Mode string `json:"mode"`
+			}
+			if json.Unmarshal([]byte(call.Arguments), &args) == nil && args.Mode != "" {
+				label += " [" + args.Mode + "]"
+			}
+		}
+	}
+	if msg.CallID != "" && (msg.Type == chat.FunctionCallItem || msg.Type == chat.FunctionCallOutput) {
+		callID := []rune(msg.CallID)
+		if len(callID) > 6 {
+			callID = callID[len(callID)-6:]
+		}
+		label += " [id: " + string(callID) + "]"
+	}
+	return label
+}
+
 func itemRole(item chat.Item) chat.Role {
 	if item.Type == chat.Message {
 		return item.Role
@@ -1283,14 +1309,62 @@ func (m *model) transcript() (string, []int) {
 	return m.renderConversation(m.system, m.systemTiming, m.msgs, m.notes, m.selected, m.isExpanded)
 }
 
+const (
+	collapsedArrow = " ▸"
+	expandedArrow  = " ▾"
+	arrowWidth     = 2 // Leading space and one display cell.
+)
+
+type messageHeader struct {
+	label, arrow, timing, usage string
+}
+
 func (m *model) renderConversation(system string, systemTiming chat.Timing, items []chat.Item, notes []string, selected int, expanded func(int) bool) (string, []int) {
 	w := max(m.paneWidth(), 20)
 	wrap := lipgloss.NewStyle().Width(w)
+	systemHeader := messageHeader{label: "[system]", timing: timingLabel(systemTiming)}
+	headers := make([]messageHeader, len(items))
+	labelWidth, timingWidth := lipgloss.Width(systemHeader.label), lipgloss.Width(systemHeader.timing)
+	var usageWidth int
+	for i, msg := range items {
+		prefix := "  "
+		if selected == i+1 {
+			prefix = "> "
+		}
+		row := messageHeader{label: prefix + messageLabel(i+1, msg), timing: timingLabel(msg.Timing), usage: usageLabel(msg.Usage)}
+		if collapsible(msg) {
+			row.arrow = collapsedArrow
+			if expanded(i) {
+				row.arrow = expandedArrow
+			}
+		}
+		headers[i] = row
+		labelWidth = max(labelWidth, lipgloss.Width(row.label))
+		timingWidth = max(timingWidth, lipgloss.Width(row.timing))
+		usageWidth = max(usageWidth, lipgloss.Width(row.usage))
+	}
+	// Use compact headers when padding would wrap the metadata. Summaries
+	// follow the columns so a late or long summary cannot move the metadata.
+	align := labelWidth+arrowWidth+timingWidth+usageWidth <= m.paneWidth()
+	renderHeader := func(row messageHeader, style lipgloss.Style) string {
+		label, arrow, timing := style.Render(row.label), dim.Render(row.arrow), row.timing
+		if align {
+			label += strings.Repeat(" ", labelWidth-lipgloss.Width(row.label))
+			if row.arrow == "" {
+				arrow = strings.Repeat(" ", arrowWidth)
+			}
+			if row.usage != "" {
+				timing += strings.Repeat(" ", timingWidth-lipgloss.Width(row.timing))
+			}
+		}
+		return label + arrow + timing + row.usage
+	}
+
 	var b strings.Builder
 	lines := make([]int, 0, len(items))
 	line, offset := 0, 0
 
-	fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(roleStyle[chat.System].Render("[system]")+timingLabel(systemTiming)), wrap.Render(system))
+	fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(renderHeader(systemHeader, roleStyle[chat.System])), wrap.Render(system))
 	if strings.TrimSpace(m.cfg.Agents) != "" {
 		label := roleStyle[chat.Developer].Render("[developer · .AGENTS.md]")
 		fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(label), wrap.Render(m.cfg.Agents))
@@ -1302,45 +1376,16 @@ func (m *model) renderConversation(system string, systemTiming chat.Timing, item
 		offset = b.Len()
 		lines = append(lines, line)
 
-		label := fmt.Sprintf("[%d] %s", i+1, messageType(msg))
-		if msg.Type == chat.FunctionCallItem {
-			call := msg.Call()
-			if intent := call.Intent(); intent != "" {
-				label += " [" + string(intent) + "]"
-			}
-			if call.Name == minion.Tool {
-				var args struct {
-					Mode string `json:"mode"`
-				}
-				if json.Unmarshal([]byte(call.Arguments), &args) == nil && args.Mode != "" {
-					label += " [" + args.Mode + "]"
-				}
-			}
-		}
-		if msg.CallID != "" && (msg.Type == chat.FunctionCallItem || msg.Type == chat.FunctionCallOutput) {
-			callID := []rune(msg.CallID)
-			if len(callID) > 6 {
-				callID = callID[len(callID)-6:]
-			}
-			label += " [id: " + string(callID) + "]"
-		}
-		prefix := "  "
-		if selected == i+1 {
-			prefix = "> "
-		}
+		row := headers[i]
 		style := roleStyle[itemRole(msg)]
-		if collapsible(msg) {
-			if !expanded(i) {
-				header := style.Render(prefix+label) + usageLabel(msg.Usage)
-				if msg.Summary != "" {
-					header += style.Render(" — " + msg.Summary)
-				}
-				fmt.Fprintln(&b, wrap.Render(header+dim.Render(" ▸ collapsed")+timingLabel(msg.Timing)))
-				continue
-			}
-			label += " ▾"
+		header := renderHeader(row, style)
+		if row.arrow == collapsedArrow && msg.Summary != "" {
+			header += style.Render(" — " + msg.Summary)
 		}
-		fmt.Fprintln(&b, wrap.Render(style.Render(prefix+label)+usageLabel(msg.Usage)+timingLabel(msg.Timing)))
+		fmt.Fprintln(&b, wrap.Render(header))
+		if row.arrow == collapsedArrow {
+			continue
+		}
 		if msg.Type == chat.FunctionCallItem {
 			tc := msg.Call()
 			fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Name+": ")+tc.Describe()))
