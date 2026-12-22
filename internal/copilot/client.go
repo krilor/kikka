@@ -187,10 +187,15 @@ func (c *Client) Complete(ctx context.Context, req chat.Request) (chat.Response,
 		}
 		return fromCompletionResponse(out)
 	}
-	var out chat.Response
-	if err := c.infer(ctx, path, req, &out); err != nil {
+	var wire struct {
+		chat.Response
+		Billing copilotUsage `json:"copilot_usage"`
+	}
+	if err := c.infer(ctx, path, req, &wire); err != nil {
 		return chat.Response{}, err
 	}
+	out := wire.Response
+	wire.Billing.applyCost(&out.Usage)
 	if out.Error != nil {
 		return out, fmt.Errorf("responses: %s", out.Error.Message)
 	}

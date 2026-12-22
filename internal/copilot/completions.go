@@ -53,6 +53,7 @@ type completionResponse struct {
 		TotalTokens         int                    `json:"total_tokens"`
 		PromptTokensDetails chat.InputTokenDetails `json:"prompt_tokens_details"`
 	} `json:"usage"`
+	Billing copilotUsage `json:"copilot_usage"`
 }
 
 func toCompletionRequest(req chat.Request) completionRequest {
@@ -118,6 +119,7 @@ func fromCompletionResponse(r completionResponse) (chat.Response, error) {
 		InputTokens: r.Usage.PromptTokens, OutputTokens: r.Usage.CompletionTokens, TotalTokens: r.Usage.TotalTokens,
 		InputTokensDetails: r.Usage.PromptTokensDetails,
 	}}
+	r.Billing.applyCost(&out.Usage)
 	if len(r.Choices) == 0 {
 		return out, errors.New("chat completion: no choices in response")
 	}

@@ -184,14 +184,15 @@ func TestEscapeCancelsLazyJoinWithoutSending(t *testing.T) {
 
 func TestBrowseBlockingMinionWhileParentIsBusy(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "shared instructions")
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
 	m.minionModelID = "m2"
 	sp := &scriptedProvider{replies: []chat.Response{
 		{Output: []chat.Item{(chat.FunctionCall{CallID: "worker-call", Name: chat.BashTool, Arguments: `{"command":"printf worker-output","intent":"verification"}`}).Item()}},
 		reply("worker done"), reply("parent done"),
 	}}
-	sp.replies[0].Usage = chat.Usage{InputTokens: 100, OutputTokens: 10}
-	sp.replies[1].Usage = chat.Usage{InputTokens: 200, OutputTokens: 20}
-	sp.replies[2].Usage = chat.Usage{InputTokens: 500, OutputTokens: 50}
+	sp.replies[0].Usage = chat.Usage{InputTokens: 100, OutputTokens: 10, CostCents: 0.25, CostReported: true}
+	sp.replies[1].Usage = chat.Usage{InputTokens: 200, OutputTokens: 20, CostCents: 0.50, CostReported: true}
+	sp.replies[2].Usage = chat.Usage{InputTokens: 500, OutputTokens: 50, CostCents: 1, CostReported: true}
 	m.cfg.Provider = sp
 	m.ta.SetValue("unsent parent draft")
 	m.msgs = []chat.Item{chat.TextMessage(chat.User, "parent-only message")}
@@ -218,7 +219,7 @@ func TestBrowseBlockingMinionWhileParentIsBusy(t *testing.T) {
 	// Process transcript progress before the final result reaches the parent.
 	_, watch := m.Update(batch[2]())
 	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "worker-output") || !strings.Contains(got, "worker done") ||
-		!strings.Contains(got, "tokens 300(0%)/30") || !strings.Contains(got, "200(0%)/20") {
+		!strings.Contains(got, "tokens 300(0%)/30 · 0.75¢") || !strings.Contains(got, "200(0%)/20 · 0.50¢") {
 		t.Fatalf("worker's tool output or reply missing: %s", got)
 	}
 	if _, next := m.Update(watch()); next != nil {
@@ -233,7 +234,7 @@ func TestBrowseBlockingMinionWhileParentIsBusy(t *testing.T) {
 	if (m.sidebar.focused || m.minionPane.active != nil) || m.ta.Value() != "unsent parent draft" || m.msgs[len(m.msgs)-1].Text() != "parent done" {
 		t.Fatal("parent should finish in the background without losing its draft")
 	}
-	if got := ansi.Strip(m.mainView()); !strings.Contains(got, "tokens 800(0%)/80") {
+	if got := ansi.Strip(m.mainView()); !strings.Contains(got, "tokens 800(0%)/80 · 1.75¢") {
 		t.Fatalf("parent counter missing minion usage: %s", got)
 	}
 	if got := m.Session(); len(got.Input) != 4 || got.Input[2].Text() != "worker done" {

@@ -21,7 +21,14 @@ func formatUsage(usage chat.Usage) string {
 	if usage.InputTokens > 0 {
 		percent = 100 * float64(usage.InputTokensDetails.CachedTokens) / float64(usage.InputTokens)
 	}
-	return fmt.Sprintf("%s(%.0f%%)/%s", compactTokens(usage.InputTokens), percent, compactTokens(usage.OutputTokens))
+	label := fmt.Sprintf("%s(%.0f%%)/%s", compactTokens(usage.InputTokens), percent, compactTokens(usage.OutputTokens))
+	if usage.CostReported {
+		if usage.CostCents > 0 && usage.CostCents < 0.01 {
+			return label + " · <0.01¢"
+		}
+		return fmt.Sprintf("%s · %.2f¢", label, usage.CostCents)
+	}
+	return label
 }
 
 func compactTokens(tokens int) string {

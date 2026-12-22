@@ -65,18 +65,19 @@ On startup, choose a main model and a minion model from the ones served by
 the main model later.
 
 The conversation is shown with numbered rows. Each new row shows a local
-completion time and an elapsed duration. For prompts, that is the time spent
-in the composer before submission; for assistant replies and tool call rows,
-it is the model request time. Tool results show how long the command ran.
-Assistant text starts expanded;
-tool calls and results start collapsed. When an assistant reply includes both
-text and tool calls, each appears on its own row. Model usage appears once per
-response on its row header, even when collapsed: `1.45k(78%)/145` means 1,450
-input tokens, 78% reported cached, and 145 output tokens. The top bar totals
-reported Copilot usage across the session, including minions and retried or deleted
-replies. Totals survive resume and reset with `/clear`. Local summaries for
-collapsed tool call titles are off by default. To enable them, start `just llama`
-in a separate terminal and launch Kikka with an explicit port forward and model:
+completion time and an elapsed duration. For prompts, that is the time spent in
+the composer before submission; for assistant replies and tool call rows, it is
+the model request time. Tool results show how long the command ran. Assistant
+text starts expanded; tool calls and results start collapsed. When an assistant
+reply includes both text and tool calls, each appears on its own row. Model
+usage appears once per response on its row header, even when collapsed:
+`1.45k(78%)/145` means 1,450 input tokens, 78% reported cached, and 145 output
+tokens. When Copilot provides billing details, the metric also shows the cost in
+cents (for example, `0.25¢`). The top bar totals reported tokens and costs
+across the session, including minions and retried or deleted replies. Totals
+survive resume and reset with `/clear`. Local summaries for collapsed tool call
+titles are off by default. To enable them, start `just llama` in a separate
+terminal and launch Kikka with an explicit port forward and model:
 
 ```sh
 ./sandbox.sh --proxy 3128 --port 9931 . -- go run ./cmd/kikka \

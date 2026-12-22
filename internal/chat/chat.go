@@ -214,6 +214,8 @@ type Usage struct {
 	OutputTokens       int               `json:"output_tokens"`
 	TotalTokens        int               `json:"total_tokens"`
 	InputTokensDetails InputTokenDetails `json:"input_tokens_details,omitzero"`
+	CostCents          float64           `json:"cost_cents,omitempty"`
+	CostReported       bool              `json:"cost_reported,omitempty"` // At least some usage had billing details.
 }
 
 func (u *Usage) Add(other Usage) {
@@ -221,6 +223,8 @@ func (u *Usage) Add(other Usage) {
 	u.OutputTokens += other.OutputTokens
 	u.TotalTokens += other.TotalTokens
 	u.InputTokensDetails.CachedTokens += other.InputTokensDetails.CachedTokens
+	u.CostCents += other.CostCents
+	u.CostReported = u.CostReported || other.CostReported
 }
 
 type IncompleteDetails struct {
