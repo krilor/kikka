@@ -15,6 +15,7 @@ import (
 // State contains the conversation as it was when the TUI closed.
 type State struct {
 	Model          string         `json:"model"`
+	MinionModel    string         `json:"minion_model,omitempty"`
 	Instructions   string         `json:"instructions"`
 	Input          []chat.Item    `json:"input"`
 	Draft          string         `json:"draft,omitempty"`

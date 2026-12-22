@@ -12,10 +12,10 @@ The harness..
 * logs all model and tool calls for inspection
 
 The harness is a direct interface for API calls, allowing the user to modify
-system and user messages. It's highly manual and has a single tool: `bash`,
-which runs a command in the directory the harness was started from. Commands run
-automatically, without approval, so start the harness somewhere you are
-comfortable letting the model work.
+system and user messages. It offers two tools: `bash` runs commands in the
+directory where the harness started, and `minion` delegates tasks to a
+sub-agent. Commands run automatically, without approval, so start the harness
+somewhere you are comfortable letting the model work.
 
 ## GitHub Copilot access
 
@@ -53,8 +53,9 @@ scripts, including host filtering and Copilot authentication. This uses a
 temporary mitmproxy configuration directory and a fresh CA, so clients that
 trust your usual mitmproxy CA will not automatically trust this instance.
 
-On start you pick a model (default `gpt-6-luna`) from the ones served by
-`/chat/completions` or `/responses`. `/model` switches later.
+On startup, choose a main model and a minion model from the ones served by
+`/chat/completions` or `/responses`. `/model` lists both choices and can switch
+the main model later.
 
 The conversation is shown with numbered rows. Each new row shows a local
 completion time and an elapsed duration. For prompts, that is the time spent
@@ -113,7 +114,7 @@ Only launch Kikka in directories whose `.AGENTS.md` you trust: the model can
 act on those instructions using the automatically executed `bash` tool.
 
 On exit, Kikka saves the conversation, its timings and tool summaries, the
-selected model, system message, and any unsent message in the composer. Older
+selected models, system message, and any unsent message in the composer. Older
 rows without recorded timings are shown without them. It prints a command such
 as `kikka --resume ID`
 (or `just run --resume ID` if started with `just run`). Run it from the same
@@ -125,6 +126,38 @@ Every model request/response (raw bodies) and tool call/result is appended to a
 JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
 `~/.local/state/kikka/logs`), see `-log-dir`. Every entry has a UTC timestamp;
 completed operations also record `duration_ms`. Use `/log` to see the path.
+
+## Minions
+
+Minions are sub-agents that run on the model you select for delegated work.
+They start with a task prompt, not the parent transcript. They share the
+parent's system instructions, `.AGENTS.md`, working directory, and `bash` tool,
+but cannot delegate in turn. Concurrent minions can change the same files, so
+avoid assigning overlapping edits.
+
+The `minion` tool takes a `prompt` and a `mode`:
+
+* `blocking`: the main agent waits for the minion's final reply, which is
+  returned as the tool result.
+* `eager`: the tool immediately acknowledges that the minion started. When the
+  minion finishes, its report is included in the next request to the main
+  model. If the main agent is idle, this waits for the next user interaction
+  that sends a request.
+* `lazy`: the tool also starts the minion in the background. Before ending the
+  turn, the main agent waits for all background minions, including eager ones.
+  If reports came in after the last main request, the harness asks the main
+  model for a fresh reply incorporating them before showing a final answer.
+
+At most four background minions run at once. Each minion has a ten-minute
+limit and can make up to twenty model requests. Esc cancels active work;
+clearing or exiting cancels background minions and discards undelivered reports.
+
+## Model picking
+
+On startup and after `/clear`, select the main model first, then the minion
+model. Pick a faster, cheaper model for minions. Use `--model` and
+`--minion-model` to change the preselected defaults (both `gpt-6-luna`).
+When resuming, the saved models are preselected if available.
 
 ## Sandbox
 

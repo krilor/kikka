@@ -19,6 +19,7 @@ import (
 
 	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/chat"
+	"github.com/krilor/kikka/internal/minion"
 	"github.com/krilor/kikka/internal/session"
 	"github.com/krilor/kikka/internal/tools"
 )
@@ -30,7 +31,7 @@ const helpText = `commands:
   /undo           remove the last message
   /retry          ask the model again (or run pending tool calls)
   /model [id]     list models, or switch model
-  /clear          start a new session and choose a model
+  /clear          start a new session and choose both models
   /log            show the log file path
   /quit           exit
 Assistant text starts expanded. Tool calls and results start collapsed and appear on separate rows.
@@ -47,6 +48,7 @@ type Config struct {
 	SummarizeTool   func(chat.FunctionCall) string // Optional, display-only.
 	Log             *calllog.Logger
 	Model           string
+	MinionModel     string
 	System          string
 	Agents          string // Raw startup contents of .AGENTS.md.
 	Resume          *session.State
@@ -100,7 +102,7 @@ var slashCommands = []slashCommand{
 	{"/undo", "Remove the last message"},
 	{"/retry", "Ask the model again or run pending tool calls"},
 	{"/model", "List or switch models"},
-	{"/clear", "Start a new session and choose a model"},
+	{"/clear", "Start a new session and choose both models"},
 	{"/log", "Show the log file path"},
 	{"/quit", "Exit kikka"},
 }
@@ -108,13 +110,15 @@ var slashCommands = []slashCommand{
 type model struct {
 	cfg Config
 
-	modelID      string
-	system       string
-	msgs         []chat.Item
-	models       []chat.Model
-	notes        []string
-	systemTiming chat.Timing
-	draftStarted time.Time
+	modelID       string
+	minionModelID string
+	minions       minionState
+	system        string
+	msgs          []chat.Item
+	models        []chat.Model
+	notes         []string
+	systemTiming  chat.Timing
+	draftStarted  time.Time
 
 	searching    bool
 	searchQuery  string
@@ -128,12 +132,13 @@ type model struct {
 	edit    editTarget
 	editIdx int
 
-	// The model picker is shown on start until a model is chosen.
-	picking         bool
-	pickerCanCancel bool
-	modelsDone      bool
-	modelsErr       error
-	cursor          int
+	// The picker requires a main model and then a minion model.
+	picking           bool
+	pickingMinion     bool
+	pickingAfterClear bool
+	modelsDone        bool
+	modelsErr         error
+	cursor            int
 
 	busy        bool
 	activity    string
@@ -171,18 +176,28 @@ func New(cfg Config) tea.Model {
 	ta.SetHeight(5)
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+j", "alt+enter", "shift+enter"))
 	ta.Focus()
+	if cfg.MinionModel == "" {
+		cfg.MinionModel = cfg.Model
+	}
 	m := &model{
-		cfg:          cfg,
-		modelID:      cfg.Model,
-		system:       cfg.System,
-		systemTiming: chat.Timing{At: time.Now()},
-		picking:      true,
-		toggled:      make(map[int]bool),
-		ta:           ta,
-		vp:           viewport.New(),
+		cfg:           cfg,
+		modelID:       cfg.Model,
+		minionModelID: cfg.MinionModel,
+		system:        cfg.System,
+		systemTiming:  chat.Timing{At: time.Now()},
+		picking:       true,
+		toggled:       make(map[int]bool),
+		ta:            ta,
+		vp:            viewport.New(),
 	}
 	if cfg.Resume != nil {
 		m.modelID, m.system = cfg.Resume.Model, cfg.Resume.Instructions
+		if cfg.Resume.MinionModel != "" {
+			m.minionModelID = cfg.Resume.MinionModel
+		}
+		if m.minionModelID == "" {
+			m.minionModelID = m.modelID
+		}
 		m.msgs = slices.Clone(cfg.Resume.Input)
 		m.systemTiming = cfg.Resume.SystemTiming
 		for i, timing := range cfg.Resume.InputTiming[:min(len(m.msgs), len(cfg.Resume.InputTiming))] {
@@ -206,7 +221,8 @@ func (m *model) Session() session.State {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	state := session.State{Model: m.modelID, Instructions: m.system, Input: slices.Clone(m.msgs), SystemTiming: m.systemTiming}
+	m.cancelMinions()
+	state := session.State{Model: m.modelID, MinionModel: m.minionModelID, Instructions: m.system, Input: slices.Clone(m.msgs), SystemTiming: m.systemTiming}
 	for i, item := range m.msgs {
 		if item.Summary != "" {
 			if state.InputSummaries == nil {
@@ -275,11 +291,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case modelsMsg:
 		m.modelsDone, m.modelsErr, m.models = true, msg.err, msg.models
 		m.cursor = m.firstSelectable()
-		if m.cfg.Resume != nil && msg.err == nil && m.cursor < len(m.models) {
-			if saved := m.models[m.cursor]; saved.Selectable && saved.ID == m.modelID {
-				m.finishPick(saved.ID)
-			}
-		}
 		return m, nil
 
 	case waitTickMsg:
@@ -289,9 +300,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case completionMsg:
+		m.finishWait()
+		if msg.err == nil && (msg.resp.Status == "" || msg.resp.Status == "completed") &&
+			m.minions.lazy && len(chat.Pending(msg.resp.Output)) == 0 {
+			if len(m.minions.running)+len(m.minions.ready) > 0 {
+				return m, m.joinMinions()
+			}
+			m.minions.lazy = false
+		}
 		start := len(m.msgs)
-		m.busy, m.cancel = false, nil
-		m.waitStarted = time.Time{}
 		if msg.err != nil {
 			m.note(errStyle.Render("error: "+msg.err.Error()) + timingLabel(msg.timing))
 		} else {
@@ -312,6 +329,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		summary := m.summarizeTools(m.msgs[start:])
 		if msg.err != nil || len(chat.Pending(m.msgs)) == 0 {
+			m.minions.lazy = false
 			return m, summary
 		}
 		return m, tea.Batch(m.advance(), summary)
@@ -338,9 +356,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case minionResultMsg:
+		return m, m.receiveMinionResult(msg)
+
 	case toolResultMsg:
-		m.busy, m.cancel = false, nil
-		m.waitStarted = time.Time{}
+		m.finishWait()
 		item := chat.ToolResult(msg.callID, msg.output)
 		item.Timing = msg.timing
 		m.msgs = append(m.msgs, item)
@@ -367,19 +387,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "ctrl+c":
+			m.cancelMinions()
 			if m.cancel != nil {
 				m.cancel()
 			}
 			return m, tea.Quit
 		case "esc":
-			if m.busy && m.cancel != nil {
-				m.cancel()
+			if m.busy {
+				if m.cancel != nil {
+					m.cancel()
+				}
+				m.cancelMinions()
 			} else if m.edit != editNone {
 				m.edit = editNone
 				m.resetComposer()
 				m.refresh()
 			} else if m.selected != 0 {
 				return m, m.focusComposer()
+			} else {
+				m.cancelMinions()
 			}
 			return m, nil
 		case "pgup":
@@ -709,15 +735,8 @@ func (m *model) paletteView() string {
 // pick handles a key press in the model picker.
 func (m *model) pick(k string) (tea.Model, tea.Cmd) {
 	switch k {
-	case "ctrl+c":
+	case "ctrl+c", "esc", "q":
 		return m, tea.Quit
-	case "esc", "q":
-		if m.pickerCanCancel {
-			m.picking, m.pickerCanCancel = false, false
-			m.refresh()
-		} else {
-			return m, tea.Quit
-		}
 	case "up", "k":
 		m.moveCursor(-1)
 	case "down", "j":
@@ -727,7 +746,7 @@ func (m *model) pick(k string) (tea.Model, tea.Cmd) {
 		case !m.modelsDone:
 		case m.modelsErr != nil:
 			// Without a model list the configured model is used unchecked.
-			m.finishPick(m.modelID)
+			m.finishPick(m.modelPreference())
 		case m.cursor < len(m.models) && m.models[m.cursor].Selectable:
 			m.finishPick(m.models[m.cursor].ID)
 		}
@@ -735,11 +754,18 @@ func (m *model) pick(k string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *model) modelPreference() string {
+	if m.pickingMinion {
+		return m.minionModelID
+	}
+	return m.modelID
+}
+
 // firstSelectable returns the index of the configured model if it can be
 // selected, else of the first selectable model.
 func (m *model) firstSelectable() int {
 	for i, mo := range m.models {
-		if mo.ID == m.modelID && mo.Selectable {
+		if mo.ID == m.modelPreference() && mo.Selectable {
 			return i
 		}
 	}
@@ -777,16 +803,26 @@ func (m *model) modelRow(i int) string {
 }
 
 func (m *model) finishPick(id string) {
-	m.modelID, m.picking, m.pickerCanCancel = id, false, false
-	m.cfg.Log.Log("model_set", id)
+	if !m.pickingMinion {
+		m.modelID = id
+		m.cfg.Log.Log("model_set", id)
+		m.pickingMinion = true
+		m.cursor = m.firstSelectable()
+		return
+	}
+	m.minionModelID, m.picking, m.pickingMinion, m.pickingAfterClear = id, false, false, false
+	m.cfg.Log.Log("minion_model_set", id)
 	m.refresh()
 }
 
 func (m *model) pickerView() string {
 	var b strings.Builder
-	title := "Select a model"
-	if m.pickerCanCancel {
-		title = "New session · select a model"
+	title := "Select the main model"
+	if m.pickingMinion {
+		title = "Select the minion model (choose a faster, cheaper model)"
+	}
+	if m.pickingAfterClear {
+		title = "New session · " + title
 	}
 	b.WriteString(bold.Render(title) + dim.Render(" (only models served by /chat/completions or /responses can be selected)") + "\n\n")
 	switch {
@@ -794,7 +830,7 @@ func (m *model) pickerView() string {
 		b.WriteString(dim.Render("loading models…") + "\n")
 	case m.modelsErr != nil:
 		b.WriteString(errStyle.Render("could not list models: "+m.modelsErr.Error()) + "\n\n")
-		b.WriteString("enter uses " + m.modelID + " without checking it\n")
+		b.WriteString("enter uses " + m.modelPreference() + " without checking it\n")
 	case !slices.ContainsFunc(m.models, func(mo chat.Model) bool { return mo.Selectable }):
 		b.WriteString(errStyle.Render("no models available through /chat/completions or /responses") + "\n")
 	default:
@@ -964,6 +1000,8 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 			m.note(errStyle.Render("cannot clear while a request or command is running"))
 			break
 		}
+		m.cancelMinions()
+		m.minions.running, m.minions.ready = nil, nil
 		clearedCount := len(m.msgs)
 		m.msgs = nil
 		m.notes = nil
@@ -973,8 +1011,8 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		m.edit = editNone
 		m.systemTiming = chat.Timing{At: time.Now()}
 		m.resetComposer()
+		m.picking, m.pickingMinion, m.pickingAfterClear = true, false, true
 		m.cursor = m.firstSelectable()
-		m.picking, m.pickerCanCancel = true, true
 		if m.cfg.Log != nil {
 			m.cfg.Log.Log("session_clear", map[string]any{"model": m.modelID, "messages": clearedCount})
 		}
@@ -989,7 +1027,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 					ids = append(ids, mo.ID)
 				}
 			}
-			m.note("current: " + m.modelID + "\navailable: " + strings.Join(ids, ", "))
+			m.note("current: " + m.modelID + "\nminion: " + m.minionModelID + "\navailable: " + strings.Join(ids, ", "))
 		case !slices.ContainsFunc(m.models, func(mo chat.Model) bool { return mo.ID == arg && mo.Selectable }):
 			m.note(errStyle.Render("unknown model " + arg + "; see /model"))
 		default:
@@ -1004,6 +1042,10 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) toolDefinitions() []chat.ToolDef {
+	return append(m.bashDefinitions(), minion.Definition())
+}
+
+func (m *model) bashDefinitions() []chat.ToolDef {
 	return chat.ToolDefinitions(m.cfg.BashEnvironment, m.cfg.NoSandbox)
 }
 
@@ -1040,6 +1082,9 @@ func (m *model) advance() tea.Cmd {
 		return m.send()
 	}
 	tc := pending[0]
+	if tc.Name == minion.Tool {
+		return m.startMinion(tc)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.busy, m.cancel, m.activity = true, cancel, "running "+tc.Name
 	m.waitStarted = time.Now()
@@ -1056,16 +1101,21 @@ func waitTick(started time.Time) tea.Cmd {
 	return tea.Tick(delay, func(time.Time) tea.Msg { return waitTickMsg{started: started} })
 }
 
-// send starts a model call for the current history.
-func (m *model) send() tea.Cmd {
-	ctx, cancel := context.WithCancel(context.Background())
-	m.busy, m.cancel, m.activity = true, cancel, "waiting for "+m.modelID
-	m.waitStarted = time.Now()
+func (m *model) finishWait() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.busy, m.cancel = false, nil
+	m.waitStarted = time.Time{}
+}
+
+// request builds the shared request setup for both the parent and minions.
+func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) chat.Request {
 	req := chat.Request{
-		Model:        m.modelID,
+		Model:        modelID,
 		Instructions: m.system,
-		Input:        slices.Clone(m.msgs),
-		Tools:        m.toolDefinitions(),
+		Input:        input,
+		Tools:        defs,
 		Include:      []string{"reasoning.encrypted_content"},
 	}
 	if m.cfg.Agents != "" {
@@ -1073,6 +1123,16 @@ func (m *model) send() tea.Cmd {
 			strings.TrimSuffix(m.cfg.Agents, "\n") + "\n</section-agent-md>"
 		req.Input = slices.Insert(req.Input, 0, chat.TextMessage(chat.Developer, section))
 	}
+	return req
+}
+
+// send starts a model call for the current history.
+func (m *model) send() tea.Cmd {
+	m.deliverMinionResults()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.busy, m.cancel, m.activity = true, cancel, "waiting for "+m.modelID
+	m.waitStarted = time.Now()
+	req := m.request(m.modelID, slices.Clone(m.msgs), m.toolDefinitions())
 	return tea.Batch(func() tea.Msg {
 		start := time.Now()
 		resp, err := m.cfg.Provider.Complete(ctx, req)
@@ -1240,6 +1300,12 @@ func (m *model) status() string {
 	}
 	if len(chat.Pending(m.msgs)) > 0 {
 		return "tool calls pending: /retry runs them, /undo drops them"
+	}
+	if running := len(m.minions.running); running > 0 {
+		return fmt.Sprintf("your message · %d background minion(s) running", running)
+	}
+	if ready := len(m.minions.ready); ready > 0 {
+		return fmt.Sprintf("your message · %d minion result(s) ready", ready)
 	}
 	return "your message"
 }

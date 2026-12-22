@@ -258,7 +258,7 @@ func (c FunctionCall) Describe() string {
 	return fmt.Sprintf("%s(%s)", c.Name, strings.TrimSpace(c.Arguments))
 }
 
-// BashTool is the name of the only tool: it runs a bash command.
+// BashTool is the name of the tool that runs a bash command.
 const BashTool = "bash"
 
 // BashToolDef is the definition of the bash tool.
@@ -280,7 +280,7 @@ func BashToolDef() ToolDef {
 	}
 }
 
-// ToolDefinitions returns the tools exposed to the model by this harness.
+// ToolDefinitions returns the base tools shared by the main agent and minions.
 func ToolDefinitions(bashEnvironment string, noSandbox bool) []ToolDef {
 	bash := BashToolDef()
 	if !noSandbox {

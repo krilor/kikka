@@ -19,7 +19,7 @@ import (
 	"github.com/krilor/kikka/internal/tui"
 )
 
-const defaultSystem = `You are a coding assistant working in the user's current directory. Your only tool is "bash", which runs a command and returns its output. Use it to inspect files, edit them and run code. Keep commands small and explain briefly what you do.`
+const defaultSystem = `You are a coding assistant working in the user's current directory. Use bash to inspect files, edit them and run code. Keep commands small and explain briefly what you do.`
 
 func main() {
 	if err := run(); err != nil {
@@ -30,6 +30,7 @@ func main() {
 
 func run() (err error) {
 	model := flag.String("model", "gpt-6-luna", "model preselected in the picker")
+	minionModel := flag.String("minion-model", "gpt-6-luna", "minion model preselected in the picker")
 	system := flag.String("system", defaultSystem, "initial system message")
 	logDir := flag.String("log-dir", calllog.DefaultDir(), "directory for call logs")
 	resume := flag.String("resume", "", "resume a saved session by ID")
@@ -69,6 +70,7 @@ func run() (err error) {
 		SummarizeTool:   toolsummary.Local(summaryCtx, *summaryModel),
 		Log:             log,
 		Model:           *model,
+		MinionModel:     *minionModel,
 		System:          *system,
 		Agents:          agents,
 		Resume:          saved,

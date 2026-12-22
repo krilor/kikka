@@ -1,0 +1,112 @@
+// Package minion runs a delegated task in an isolated conversation.
+package minion
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/krilor/kikka/internal/calllog"
+	"github.com/krilor/kikka/internal/chat"
+	"github.com/krilor/kikka/internal/tools"
+)
+
+const (
+	Tool      = "minion"
+	Blocking  = "blocking"
+	Eager     = "eager"
+	Lazy      = "lazy"
+	Timeout   = 10 * time.Minute
+	maxRounds = 20
+)
+
+type Task struct {
+	Prompt string `json:"prompt"`
+	Mode   string `json:"mode"`
+}
+
+func Parse(arguments string) (Task, error) {
+	var task Task
+	if err := json.Unmarshal([]byte(arguments), &task); err != nil || strings.TrimSpace(task.Prompt) == "" {
+		return task, fmt.Errorf("expected a non-empty prompt and a mode")
+	}
+	switch task.Mode {
+	case Blocking, Eager, Lazy:
+		return task, nil
+	default:
+		return task, fmt.Errorf("unknown mode %q; use blocking, eager, or lazy", task.Mode)
+	}
+}
+
+func Definition() chat.ToolDef {
+	return chat.ToolDef{
+		Type: "function", Name: Tool,
+		Description: "Delegate a self-contained task to a sub-agent with bash access in the same working directory. " +
+			"It sees only your prompt and the shared instructions, not this conversation. Coordinate concurrent work to avoid conflicting edits. " +
+			"Blocking returns the result directly. Eager starts in the background and reports on the next parent request after it finishes. " +
+			"Lazy also starts in the background, but waits for all background minions before ending the parent turn.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "prompt": {"type": "string", "description": "The task and all context the minion needs."},
+    "mode": {"type": "string", "enum": ["blocking", "eager", "lazy"]}
+  },
+  "required": ["prompt", "mode"],
+  "additionalProperties": false
+}`),
+	}
+}
+
+// Run uses the same provider and bash executor as the parent, but does not
+// expose delegation recursively. req is a fresh, worker-owned request.
+func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, id string, req chat.Request) (string, error) {
+	for range maxRounds {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		resp, err := provider.Complete(ctx, req)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil {
+			return "", err
+		}
+		if resp.Error != nil {
+			return "", fmt.Errorf("%s", resp.Error.Message)
+		}
+		if resp.Status != "" && resp.Status != "completed" {
+			if details := resp.IncompleteDetails; details != nil && details.Reason != "" {
+				return "", fmt.Errorf("response %s: %s", resp.Status, details.Reason)
+			}
+			return "", fmt.Errorf("response %s", resp.Status)
+		}
+		req.Input = append(req.Input, resp.Output...)
+		pending := chat.Pending(req.Input)
+		if len(pending) == 0 {
+			var text []string
+			for _, item := range resp.Output {
+				if item.Type == chat.Message && item.Role == chat.Assistant && strings.TrimSpace(item.Text()) != "" {
+					text = append(text, item.Text())
+				}
+			}
+			if len(text) == 0 {
+				return "", fmt.Errorf("no final reply")
+			}
+			return strings.Join(text, "\n"), nil
+		}
+		for _, call := range pending {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			log.Log("minion_tool_call", map[string]any{"minion_id": id, "call": call})
+			start := time.Now()
+			output := tools.Execute(ctx, call)
+			at := time.Now()
+			log.LogTimed(at, at.Sub(start), "minion_tool_result", map[string]any{"minion_id": id, "call_id": call.CallID, "output": output})
+			req.Input = append(req.Input, chat.ToolResult(call.CallID, output))
+		}
+	}
+	return "", fmt.Errorf("request limit reached")
+}

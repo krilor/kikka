@@ -39,7 +39,7 @@ func run(m *model, cmd tea.Cmd) {
 		case tea.BatchMsg:
 			// Model and tool calls batch the work first and the UI-only timer second.
 			cmd = msg[0]
-		case completionMsg, toolResultMsg:
+		case completionMsg, toolResultMsg, minionResultMsg:
 			_, cmd = m.Update(msg)
 		default:
 			return
@@ -117,7 +117,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	if len(sp.reqs) != 2 {
 		t.Fatalf("expected the tool result to be sent back automatically, got %d calls", len(sp.reqs))
 	}
-	if r := sp.reqs[0]; r.Instructions != "sys" || r.Model != "m1" || len(r.Tools) != 1 || r.Tools[0].Name != chat.BashTool {
+	if r := sp.reqs[0]; r.Instructions != "sys" || r.Model != "m1" || len(r.Tools) != 2 || r.Tools[0].Name != chat.BashTool {
 		t.Errorf("request = %+v", r)
 	}
 	got := sp.reqs[1].Input
@@ -231,20 +231,25 @@ func newPicked(fp *fakeProvider, system string) *model {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	m.Update(modelsMsg{models: []chat.Model{{ID: "m1", Selectable: true}, {ID: "m2", Selectable: true}}})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	return m
 }
 
 func TestModelPickerPreselectsDefaultAndSelects(t *testing.T) {
 	fp := &fakeProvider{}
-	m := New(Config{Provider: fp, Model: "m2"}).(*model)
+	m := New(Config{Provider: fp, Model: "m2", MinionModel: "m1"}).(*model)
 	m.Update(modelsMsg{models: []chat.Model{{ID: "m1", Selectable: true}, {ID: "m2", Selectable: true}, {ID: "x", Endpoints: []string{"/responses"}}, {ID: "m3", Selectable: true}}})
 	if !m.picking || m.cursor != 1 {
 		t.Fatalf("picking=%v cursor=%d", m.picking, m.cursor)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown}) // skips the unselectable model
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.picking || m.modelID != "m3" {
-		t.Errorf("picking=%v model=%q", m.picking, m.modelID)
+	if !m.picking || !m.pickingMinion || m.cursor != 0 || m.modelID != "m3" {
+		t.Fatalf("expected minion picker preselected on m1; picking=%v model=%q cursor=%d", m.picking, m.modelID, m.cursor)
+	}
+	press(m, tea.KeyEnter)
+	if m.picking || m.minionModelID != "m1" {
+		t.Errorf("picking=%v minion model=%q", m.picking, m.minionModelID)
 	}
 }
 
@@ -352,14 +357,14 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 			m := newPicked(fp, "")
 			m.cfg.BashEnvironment = environment
 			m.cfg.NoSandbox = tc.noSandbox
-			m.Update(tea.WindowSizeMsg{Width: 200, Height: 30})
+			m.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
 
 			typeAndEnter(t, m, "/tools")
 			if len(fp.reqs) != 0 {
 				t.Fatal("/tools should not send a model request")
 			}
 			got := m.vp.View()
-			for _, want := range []string{"Tools available in this harness:", "bash (function)", "Run a bash command", environment, "Parameters:", `"command"`} {
+			for _, want := range []string{"Tools available in this harness:", "bash (function)", "minion (function)", "Run a bash command", environment, "Parameters:", `"command"`} {
 				if !strings.Contains(got, want) {
 					t.Errorf("/tools output missing %q: %s", want, got)
 				}
@@ -368,8 +373,8 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 				t.Errorf("unexpected sandbox notice state in /tools output: %s", got)
 			}
 			typeAndEnter(t, m, "hello")
-			if len(fp.reqs) != 1 || len(fp.reqs[0].Tools) != 1 {
-				t.Fatalf("expected one request with the bash tool: %+v", fp.reqs)
+			if len(fp.reqs) != 1 || len(fp.reqs[0].Tools) != 2 {
+				t.Fatalf("expected one request with the bash and minion tools: %+v", fp.reqs)
 			}
 			// The viewport pads each rendered line to its width.
 			lines := strings.Split(got, "\n")
@@ -609,11 +614,19 @@ func TestTranscriptPageKeysScrollThroughLongReply(t *testing.T) {
 func TestResumeRestoresConversationWithoutSending(t *testing.T) {
 	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "reply")}}}
 	saved := session.State{
-		Model: "m2", Instructions: "edited system", Draft: "next question",
+		Model: "m2", MinionModel: "m1", Instructions: "edited system", Draft: "next question",
 		Input: []chat.Item{chat.TextMessage(chat.User, "previous question")},
 	}
 	m := New(Config{Provider: fp, Model: "m1", Resume: &saved}).(*model)
 	_, cmd := m.Update(m.loadModels())
+	if !m.picking || m.cursor != 1 {
+		t.Fatal("resuming should preselect the saved main model")
+	}
+	press(m, tea.KeyEnter)
+	if !m.pickingMinion || m.cursor != 0 {
+		t.Fatal("resuming should preselect the saved minion model")
+	}
+	press(m, tea.KeyEnter)
 	if m.picking || cmd != nil || len(fp.reqs) != 0 {
 		t.Fatal("resuming should open the conversation without sending a request")
 	}
@@ -757,13 +770,17 @@ func TestClearStartsNewSessionAndOpensModelPicker(t *testing.T) {
 	m.ta.SetValue("unsent draft")
 
 	typeAndEnter(t, m, "/clear")
-	if !m.picking || !m.pickerCanCancel || len(m.msgs) != 0 || m.ta.Value() != "" {
-		t.Fatalf("clear state: picking=%v cancelable=%v messages=%d draft=%q", m.picking, m.pickerCanCancel, len(m.msgs), m.ta.Value())
+	if !m.picking || !m.pickingAfterClear || len(m.msgs) != 0 || m.ta.Value() != "" {
+		t.Fatalf("clear state: picking=%v after clear=%v messages=%d draft=%q", m.picking, m.pickingAfterClear, len(m.msgs), m.ta.Value())
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.picking || m.modelID != "m2" {
-		t.Fatalf("after picking model: picking=%v model=%q", m.picking, m.modelID)
+	if !m.pickingMinion || m.modelID != "m2" {
+		t.Fatalf("expected minion picker after selecting main: picking=%v model=%q", m.picking, m.modelID)
+	}
+	press(m, tea.KeyEnter)
+	if m.picking || m.minionModelID != "m1" {
+		t.Fatalf("after picking both models: picking=%v minion model=%q", m.picking, m.minionModelID)
 	}
 	if m.system != "system" {
 		t.Fatalf("clear changed system message: %q", m.system)
