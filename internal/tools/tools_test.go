@@ -57,7 +57,20 @@ func TestExecuteValidatesCall(t *testing.T) {
 	if got := Execute(context.Background(), call(chat.BashTool, "not json")); !strings.HasPrefix(got, "error:") {
 		t.Errorf("got %q", got)
 	}
-	if got := Execute(context.Background(), call(chat.BashTool, `{"command":"echo hi"}`)); got != "<stdout>\nhi\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
-		t.Errorf("got %q", got)
+	for _, tc := range []struct{ args, want string }{
+		{`{"command":"echo hi"}`, "missing intent"},
+		{`{"command":"echo hi","intent":""}`, "missing intent"},
+		{`{"command":"echo hi","intent":null}`, "missing intent"},
+		{`{"command":"echo hi","intent":"testing"}`, `unknown intent "testing"`},
+		{`{"command":"echo hi","intent":42}`, "intent"},
+	} {
+		if got := Execute(context.Background(), call(chat.BashTool, tc.args)); !strings.HasPrefix(got, "error:") || !strings.Contains(got, tc.want) {
+			t.Errorf("Execute(%s) = %q; want an intent error containing %q", tc.args, got, tc.want)
+		}
+	}
+	for _, intent := range []string{"discovery", "execution", "verification"} {
+		if got := Execute(context.Background(), call(chat.BashTool, `{"command":"echo hi","intent":"`+intent+`"}`)); got != "<stdout>\nhi\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
+			t.Errorf("Execute with intent %q returned %q", intent, got)
+		}
 	}
 }

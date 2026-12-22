@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/krilor/kikka/internal/chat"
 	"github.com/krilor/kikka/internal/minion"
@@ -13,7 +14,7 @@ import (
 
 func delegate(id, mode string) chat.Item {
 	return (chat.FunctionCall{CallID: id, Name: minion.Tool,
-		Arguments: `{"prompt":"check the fixture","mode":"` + mode + `"}`}).Item()
+		Arguments: `{"prompt":"check the fixture","mode":"` + mode + `","intent":"verification"}`}).Item()
 }
 
 func reply(text string) chat.Response {
@@ -25,7 +26,7 @@ func TestBlockingMinionSharesSetupButNotHistory(t *testing.T) {
 	m.minionModelID, m.cfg.Agents, m.cfg.BashEnvironment = "m2", "project instructions", "environment snapshot"
 	sp := &scriptedProvider{replies: []chat.Response{
 		{Output: []chat.Item{delegate("parent-call", minion.Blocking)}},
-		{Output: []chat.Item{(chat.FunctionCall{CallID: "worker-call", Name: chat.BashTool, Arguments: `{"command":"printf fixture"}`}).Item()}},
+		{Output: []chat.Item{(chat.FunctionCall{CallID: "worker-call", Name: chat.BashTool, Arguments: `{"command":"printf fixture","intent":"verification"}`}).Item()}},
 		reply("fixture verified"), reply("parent done"),
 	}}
 	m.cfg.Provider = sp
@@ -37,7 +38,8 @@ func TestBlockingMinionSharesSetupButNotHistory(t *testing.T) {
 	if worker.Model != "m2" || worker.Instructions != "system" || len(worker.Input) != 2 ||
 		worker.Input[0].Role != chat.Developer || !strings.Contains(worker.Input[0].Text(), "project instructions") ||
 		worker.Input[1].Text() != "check the fixture" || len(worker.Tools) != 1 ||
-		worker.Tools[0].Name != chat.BashTool || !strings.Contains(worker.Tools[0].Description, "environment snapshot") {
+		worker.Tools[0].Name != chat.BashTool || !strings.Contains(string(worker.Tools[0].Parameters), `"required": ["command", "intent"]`) ||
+		!strings.Contains(worker.Tools[0].Description, "environment snapshot") {
 		t.Fatalf("wrong minion setup: %+v", worker)
 	}
 	if got := sp.reqs[2].Input[3]; got.CallID != "worker-call" || !strings.Contains(got.Text(), "fixture") {
@@ -121,17 +123,44 @@ func TestClearCancelsBackgroundMinionsAndIgnoresLateResults(t *testing.T) {
 }
 
 func TestInvalidMinionArgumentsReturnToolError(t *testing.T) {
-	fp := &fakeProvider{reply: reply("parent done")}
-	m := newPicked(fp, "")
-	call := delegate("call", "invalid")
-	_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{call}}})
-	run(m, cmd)
-	if len(fp.reqs) != 1 || m.busy || len(m.minions.running) != 0 {
-		t.Fatal("an invalid call should return an error to the parent without spawning a worker")
+	for _, tc := range []struct{ args, want string }{
+		{delegate("call", "invalid").Call().Arguments, `unknown mode "invalid"`},
+		{`{"prompt":"check the fixture","mode":"blocking"}`, "missing intent"},
+		{`{"prompt":"check the fixture","mode":"eager","intent":"testing"}`, `unknown intent "testing"`},
+	} {
+		fp := &fakeProvider{reply: reply("parent done")}
+		m := newPicked(fp, "")
+		call := (chat.FunctionCall{CallID: "call", Name: minion.Tool, Arguments: tc.args}).Item()
+		_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{call}}})
+		run(m, cmd)
+		if len(fp.reqs) != 1 || m.busy || m.minions.next != 0 {
+			t.Fatalf("%s: an invalid call should return an error to the parent without spawning a worker", tc.args)
+		}
+		got := fp.reqs[0].Input[1]
+		if got.CallID != "call" || !strings.Contains(got.Text(), tc.want) {
+			t.Errorf("%s: missing tool error containing %q: %+v", tc.args, tc.want, got)
+		}
 	}
-	got := fp.reqs[0].Input[1]
-	if got.CallID != "call" || !strings.Contains(got.Text(), `unknown mode "invalid"`) {
-		t.Fatalf("missing tool error: %+v", got)
+}
+
+func TestMinionBashRequiresIntent(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "system")
+	sp := &scriptedProvider{replies: []chat.Response{
+		{Output: []chat.Item{delegate("parent-call", minion.Blocking)}},
+		{Output: []chat.Item{(chat.FunctionCall{CallID: "worker-call", Name: chat.BashTool, Arguments: `{"command":"printf fixture"}`}).Item()}},
+		reply("worker done"), reply("parent done"),
+	}}
+	m.cfg.Provider = sp
+	typeAndEnter(t, m, "check the fixture")
+	if len(sp.reqs) != 4 {
+		t.Fatalf("got %d requests, want parent → worker → worker → parent", len(sp.reqs))
+	}
+	got := sp.reqs[2].Input[len(sp.reqs[2].Input)-1]
+	if got.CallID != "worker-call" || !strings.HasPrefix(got.Text(), "error: missing intent") {
+		t.Errorf("expected worker bash call to be rejected: %+v", got)
+	}
+	if content, _ := m.transcript(); !strings.Contains(content, "tool call (minion) [verification]") {
+		t.Errorf("minion intent missing from transcript: %s", content)
 	}
 }
 
@@ -149,5 +178,80 @@ func TestEscapeCancelsLazyJoinWithoutSending(t *testing.T) {
 	}
 	if _, cmd := m.Update(minionResultMsg{id: "minion-1", output: "cancelled"}); cmd != nil {
 		t.Fatal("a cancelled join must not send a new request")
+	}
+}
+
+func TestBrowseBlockingMinionWhileParentIsBusy(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "shared instructions")
+	m.minionModelID = "m2"
+	sp := &scriptedProvider{replies: []chat.Response{
+		{Output: []chat.Item{(chat.FunctionCall{CallID: "worker-call", Name: chat.BashTool, Arguments: `{"command":"printf worker-output","intent":"verification"}`}).Item()}},
+		reply("worker done"), reply("parent done"),
+	}}
+	m.cfg.Provider = sp
+	m.ta.SetValue("unsent parent draft")
+	m.msgs = []chat.Item{chat.TextMessage(chat.User, "parent-only message")}
+	_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{delegate("parent-call", minion.Blocking)}}})
+	batch := cmd().(tea.BatchMsg)
+
+	toggle := tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl}
+	m.Update(toggle)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "└─ minion-1") || !strings.Contains(got, "running · verification") || !strings.Contains(got, "busy · verification") {
+		t.Fatalf("missing running minion in picker: %s", got)
+	}
+	press(m, tea.KeyEnter)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "check the fixture") || strings.Contains(got, "parent-only message") {
+		t.Fatalf("expected isolated worker transcript, got: %s", got)
+	}
+	press(m, tea.KeyEscape, tea.KeyEscape)
+	if (m.sidebar.focused || m.minionPane.active != nil) || !m.busy || m.ta.Value() != "unsent parent draft" {
+		t.Fatal("leaving the viewer must preserve the parent draft and active work")
+	}
+	m.Update(toggle)
+	press(m, tea.KeyEnter)
+
+	result := batch[0]()
+	// Process transcript progress before the final result reaches the parent.
+	_, watch := m.Update(batch[2]())
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "worker-output") || !strings.Contains(got, "worker done") {
+		t.Fatalf("worker's tool output or reply missing: %s", got)
+	}
+	if _, next := m.Update(watch()); next != nil {
+		t.Fatal("finished worker should close its progress watcher")
+	}
+	_, next := m.Update(result)
+	run(m, next)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "completed") || strings.Contains(got, "parent done") {
+		t.Fatalf("expected completed minion view, got: %s", got)
+	}
+	m.Update(toggle)
+	if (m.sidebar.focused || m.minionPane.active != nil) || m.ta.Value() != "unsent parent draft" || m.msgs[len(m.msgs)-1].Text() != "parent done" {
+		t.Fatal("parent should finish in the background without losing its draft")
+	}
+	if got := m.Session(); len(got.Input) != 4 || got.Input[2].Text() != "worker done" {
+		t.Fatalf("saved parent history should include the report, not the minion transcript: %+v", got.Input)
+	}
+}
+
+func TestBrowseCompletedBackgroundMinionAndClear(t *testing.T) {
+	m := newPicked(&fakeProvider{reply: reply("eager reply")}, "")
+	_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{delegate("call", minion.Eager)}}})
+	batch := cmd().(tea.BatchMsg)
+	run(m, batch[1])
+	m.Update(batch[0]())
+	typeAndEnter(t, m, "/minions")
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "└─ minion-1") || !strings.Contains(got, "completed · verification") {
+		t.Fatalf("missing completed session: %s", got)
+	}
+	press(m, tea.KeyEnter)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "eager reply") {
+		t.Fatalf("missing completed transcript: %s", got)
+	}
+	press(m, tea.KeyEscape, tea.KeyEscape)
+	typeAndEnter(t, m, "/clear")
+	press(m, tea.KeyEnter, tea.KeyEnter)
+	typeAndEnter(t, m, "/minions")
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "Main session") || strings.Contains(got, "minion-1") {
+		t.Fatalf("previous conversation's minion sessions should be cleared: %s", got)
 	}
 }

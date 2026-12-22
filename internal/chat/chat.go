@@ -273,9 +273,10 @@ func BashToolDef() ToolDef {
     "command": {
       "type": "string",
       "description": "The bash command to run."
-    }
+    },
+    ` + IntentProperty + `
   },
-  "required": ["command"]
+  "required": ["command", "intent"]
 }`),
 	}
 }

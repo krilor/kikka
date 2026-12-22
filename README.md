@@ -17,6 +17,12 @@ directory where the harness started, and `minion` delegates tasks to a
 sub-agent. Commands run automatically, without approval, so start the harness
 somewhere you are comfortable letting the model work.
 
+Every tool call, including commands run by minions, must declare its `intent`:
+`discovery` to inspect or gather information, `execution` to carry out the task,
+or `verification` to check results. Intent appears in the transcript and does
+not change permissions or require approval. Pending calls saved without an
+intent must be reissued before they can run.
+
 ## GitHub Copilot access
 
 Kikka uses direct API access, based on the [implementation in pi][pi-copilot],
@@ -147,6 +153,16 @@ The `minion` tool takes a `prompt` and a `mode`:
   turn, the main agent waits for all background minions, including eager ones.
   If reports came in after the last main request, the harness asks the main
   model for a fresh reply incorporating them before showing a final answer.
+
+The sidebar lists the main session and its minions, newest first under the
+main session. It shows each minion's status and declared intent, and the main
+session's status and current tool intent, if any. Press `Ctrl+G` (even while the
+parent is busy), or enter `/minions`, to focus the tree. On narrow terminals,
+the tree opens full-screen. Select a session with ↑/↓ and press Enter to open
+it. Minion transcripts are live and read-only, with the task prompt, replies,
+and bash calls and results. From a minion, press Esc to focus the tree again
+or `Ctrl+G` to go straight back to the main session. Browsing does not pause or
+cancel either conversation. Minion transcripts are not saved for `--resume`.
 
 At most four background minions run at once. Each minion has a ten-minute
 limit and can make up to twenty model requests. Esc cancels active work;

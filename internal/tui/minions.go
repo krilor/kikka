@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -16,14 +17,16 @@ const maxBackgroundMinions = 4
 type minionResultMsg struct {
 	id, output string
 	timing     chat.Timing
+	status     string
 }
 
 type minionState struct {
-	next    uint64
-	running map[string]context.CancelFunc
-	ready   []minionResultMsg
-	lazy    bool // A final answer must join all background jobs this turn.
-	joining bool
+	next     uint64
+	running  map[string]context.CancelFunc
+	ready    []minionResultMsg
+	sessions []*minionSession
+	lazy     bool // A final answer must join all background jobs this turn.
+	joining  bool
 }
 
 func (m *model) startMinion(call chat.FunctionCall) tea.Cmd {
@@ -41,33 +44,42 @@ func (m *model) startMinion(call chat.FunctionCall) tea.Cmd {
 	id := fmt.Sprintf("minion-%d", m.minions.next)
 	ctx, cancel := context.WithTimeout(context.Background(), minion.Timeout)
 	req := m.request(m.minionModelID, []chat.Item{chat.TextMessage(chat.User, task.Prompt)}, m.bashDefinitions())
+	worker := &minionSession{
+		id: id, mode: task.Mode, model: req.Model, system: req.Instructions,
+		systemTiming: m.systemTiming, intent: task.Intent, callID: call.CallID, status: "running",
+		items: []chat.Item{chat.TextMessage(chat.User, task.Prompt)}, changed: make(chan struct{}, 1),
+	}
+	m.minions.sessions = slices.Insert(m.minions.sessions, 0, worker)
 	provider, log := m.cfg.Provider, m.cfg.Log
 	log.Log("minion_start", map[string]any{"minion_id": id, "call_id": call.CallID, "mode": task.Mode, "model": req.Model})
 	run := func() tea.Msg {
 		defer cancel()
+		defer close(worker.changed)
 		start := time.Now()
-		output, err := minion.Run(ctx, provider, log, id, req)
+		output, err := minion.Run(ctx, provider, log, id, req, worker.appendItems)
+		status := "completed"
 		if err != nil {
 			output = "error: " + err.Error()
+			status = "failed"
+			if ctx.Err() == context.Canceled {
+				status = "cancelled"
+			}
 		}
 		timing := finished(start)
 		log.LogTimed(timing.At, timing.Elapsed, "minion_finish", map[string]any{"minion_id": id, "output": output})
-		if task.Mode == minion.Blocking {
-			return toolResultMsg{callID: call.CallID, output: output, timing: timing}
-		}
-		return minionResultMsg{id: id, output: output, timing: timing}
+		return minionResultMsg{id: id, output: output, timing: timing, status: status}
 	}
 	if task.Mode == minion.Blocking {
 		m.busy, m.cancel, m.activity = true, cancel, "waiting for "+id
 		m.waitStarted = time.Now()
-		return tea.Batch(run, waitTick(m.waitStarted))
+		return tea.Batch(run, waitTick(m.waitStarted), watchMinion(worker))
 	}
 	if m.minions.running == nil {
 		m.minions.running = make(map[string]context.CancelFunc)
 	}
 	m.minions.running[id] = cancel
 	m.minions.lazy = m.minions.lazy || task.Mode == minion.Lazy
-	return tea.Batch(run, m.minionToolResult(call, id+" started ("+task.Mode+")"))
+	return tea.Batch(run, m.minionToolResult(call, id+" started ("+task.Mode+")"), watchMinion(worker))
 }
 
 func (m *model) minionToolResult(call chat.FunctionCall, output string) tea.Cmd {
@@ -80,6 +92,22 @@ func (m *model) minionToolResult(call chat.FunctionCall, output string) tea.Cmd 
 }
 
 func (m *model) receiveMinionResult(msg minionResultMsg) tea.Cmd {
+	for _, worker := range m.minions.sessions {
+		if worker.id != msg.id {
+			continue
+		}
+		worker.status = msg.status
+		if msg.status != "completed" {
+			worker.failure = msg.output
+		}
+		if m.minionPane.active == worker {
+			m.refreshMinionTranscript()
+		}
+		if worker.mode == minion.Blocking {
+			return m.receiveToolResult(toolResultMsg{callID: worker.callID, output: msg.output, timing: msg.timing})
+		}
+		break
+	}
 	cancel, ok := m.minions.running[msg.id]
 	if !ok {
 		return nil // An earlier session may have been cleared.

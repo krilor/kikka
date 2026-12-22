@@ -31,6 +31,7 @@ const helpText = `commands:
   /undo           remove the last message
   /retry          ask the model again (or run pending tool calls)
   /model [id]     list models, or switch model
+  /minions        focus the session tree (ctrl+g also works while busy)
   /clear          start a new session and choose both models
   /log            show the log file path
   /quit           exit
@@ -102,6 +103,7 @@ var slashCommands = []slashCommand{
 	{"/undo", "Remove the last message"},
 	{"/retry", "Ask the model again or run pending tool calls"},
 	{"/model", "List or switch models"},
+	{"/minions", "Focus the session tree"},
 	{"/clear", "Start a new session and choose both models"},
 	{"/log", "Show the log file path"},
 	{"/quit", "Exit kikka"},
@@ -113,6 +115,8 @@ type model struct {
 	modelID       string
 	minionModelID string
 	minions       minionState
+	minionPane    minionPane
+	sidebar       sidebar
 	system        string
 	msgs          []chat.Item
 	models        []chat.Model
@@ -140,10 +144,11 @@ type model struct {
 	modelsErr         error
 	cursor            int
 
-	busy        bool
-	activity    string
-	cancel      context.CancelFunc
-	waitStarted time.Time
+	busy         bool
+	activity     string
+	activeIntent chat.Intent // Intent of the parent tool call currently being handled.
+	cancel       context.CancelFunc
+	waitStarted  time.Time
 
 	ta     textarea.Model
 	vp     viewport.Model
@@ -276,16 +281,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		if msg.Width != m.width && msg.Width > 0 {
+		oldWidth := m.paneWidth()
+		m.width, m.height = msg.Width, msg.Height
+		if width := m.paneWidth(); width != oldWidth && width > 0 {
 			// An unavailable style leaves the plain-text transcript usable.
 			m.markdown, _ = glamour.NewTermRenderer(
 				glamour.WithEnvironmentConfig(),
-				glamour.WithWordWrap(msg.Width),
+				glamour.WithWordWrap(width),
 			)
 		}
-		m.width, m.height = msg.Width, msg.Height
 		m.layout()
 		m.refresh()
+		if m.minionPane.active != nil {
+			m.refreshMinionTranscript()
+		}
 		return m, nil
 
 	case modelsMsg:
@@ -359,16 +368,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case minionResultMsg:
 		return m, m.receiveMinionResult(msg)
 
+	case minionProgressMsg:
+		if m.minionPane.active == msg.worker {
+			m.refreshMinionTranscript()
+		}
+		if !msg.closed {
+			return m, watchMinion(msg.worker)
+		}
+		return m, nil
+
 	case toolResultMsg:
-		m.finishWait()
-		item := chat.ToolResult(msg.callID, msg.output)
-		item.Timing = msg.timing
-		m.msgs = append(m.msgs, item)
-		m.logTimed(msg.timing, "tool_result", map[string]any{"call_id": msg.callID, "output": msg.output})
-		m.refresh()
-		return m, m.advance()
+		return m, m.receiveToolResult(msg)
 
 	case tea.KeyPressMsg:
+		if m.sidebar.focused {
+			return m, m.sidebarKey(msg.String())
+		}
+		if m.minionPane.active != nil {
+			return m, m.minionKey(msg.String())
+		}
 		if m.searching {
 			return m.paletteKey(msg)
 		}
@@ -378,6 +396,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		pendingOp := m.pendingOp
 		m.pendingOp = ""
 		switch msg.String() {
+		case "ctrl+g":
+			m.focusSidebar()
+			return m, nil
 		case "ctrl+r":
 			if !m.busy && m.edit == editNone {
 				m.searching, m.searchQuery, m.searchCursor = true, "", 0
@@ -387,11 +408,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "ctrl+c":
-			m.cancelMinions()
-			if m.cancel != nil {
-				m.cancel()
-			}
-			return m, tea.Quit
+			return m, m.quit()
 		case "esc":
 			if m.busy {
 				if m.cancel != nil {
@@ -431,6 +448,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if m.sidebar.focused || m.minionPane.active != nil {
+		return m, nil
+	}
 	var cmd tea.Cmd
 	before := m.ta.Value()
 	m.ta, cmd = m.ta.Update(msg)
@@ -441,6 +461,24 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	cmds = append(cmds, cmd)
 	return m, tea.Batch(cmds...)
+}
+
+func (m *model) quit() tea.Cmd {
+	m.cancelMinions()
+	if m.cancel != nil {
+		m.cancel()
+	}
+	return tea.Quit
+}
+
+func (m *model) receiveToolResult(msg toolResultMsg) tea.Cmd {
+	m.finishWait()
+	item := chat.ToolResult(msg.callID, msg.output)
+	item.Timing = msg.timing
+	m.msgs = append(m.msgs, item)
+	m.logTimed(msg.timing, "tool_result", map[string]any{"call_id": msg.callID, "output": msg.output})
+	m.refresh()
+	return m.advance()
 }
 
 func (m *model) pageTranscript(direction int) {
@@ -995,13 +1033,15 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		}
 		m.refresh()
 		return m, m.advance()
+	case "/minions":
+		m.focusSidebar()
 	case "/clear":
 		if m.busy {
 			m.note(errStyle.Render("cannot clear while a request or command is running"))
 			break
 		}
 		m.cancelMinions()
-		m.minions.running, m.minions.ready = nil, nil
+		m.minions.running, m.minions.ready, m.minions.sessions = nil, nil, nil
 		clearedCount := len(m.msgs)
 		m.msgs = nil
 		m.notes = nil
@@ -1082,6 +1122,7 @@ func (m *model) advance() tea.Cmd {
 		return m.send()
 	}
 	tc := pending[0]
+	m.activeIntent = tc.Intent()
 	if tc.Name == minion.Tool {
 		return m.startMinion(tc)
 	}
@@ -1105,7 +1146,7 @@ func (m *model) finishWait() {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	m.busy, m.cancel = false, nil
+	m.busy, m.cancel, m.activeIntent = false, nil, ""
 	m.waitStarted = time.Time{}
 }
 
@@ -1128,6 +1169,7 @@ func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) 
 
 // send starts a model call for the current history.
 func (m *model) send() tea.Cmd {
+	m.activeIntent = ""
 	m.deliverMinionResults()
 	ctx, cancel := context.WithCancel(context.Background())
 	m.busy, m.cancel, m.activity = true, cancel, "waiting for "+m.modelID
@@ -1141,8 +1183,8 @@ func (m *model) send() tea.Cmd {
 }
 
 func (m *model) layout() {
-	m.ta.SetWidth(m.width)
-	m.vp.SetWidth(m.width)
+	m.ta.SetWidth(m.paneWidth())
+	m.vp.SetWidth(m.paneWidth())
 	// Reserve room for the header, status, composer, and wrapped key hints.
 	m.vp.SetHeight(max(m.height-m.ta.Height()-2-lipgloss.Height(m.keyHints()), 1))
 }
@@ -1214,18 +1256,22 @@ func timingLabel(timing chat.Timing) string {
 }
 
 func (m *model) transcript() (string, []int) {
-	w := max(m.width, 20)
+	return m.renderConversation(m.system, m.systemTiming, m.msgs, m.notes, m.selected, m.isExpanded)
+}
+
+func (m *model) renderConversation(system string, systemTiming chat.Timing, items []chat.Item, notes []string, selected int, expanded func(int) bool) (string, []int) {
+	w := max(m.paneWidth(), 20)
 	wrap := lipgloss.NewStyle().Width(w)
 	var b strings.Builder
-	lines := make([]int, 0, len(m.msgs))
+	lines := make([]int, 0, len(items))
 	line, offset := 0, 0
 
-	fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(roleStyle[chat.System].Render("[system]")+timingLabel(m.systemTiming)), wrap.Render(m.system))
+	fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(roleStyle[chat.System].Render("[system]")+timingLabel(systemTiming)), wrap.Render(system))
 	if strings.TrimSpace(m.cfg.Agents) != "" {
 		label := roleStyle[chat.Developer].Render("[developer · .AGENTS.md]")
 		fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(label), wrap.Render(m.cfg.Agents))
 	}
-	for i, msg := range m.msgs {
+	for i, msg := range items {
 		// The viewport treats both CR and LF as line breaks.
 		block := b.String()[offset:]
 		line += strings.Count(block, "\n") + strings.Count(block, "\r")
@@ -1233,12 +1279,17 @@ func (m *model) transcript() (string, []int) {
 		lines = append(lines, line)
 
 		label := fmt.Sprintf("[%d] %s", i+1, messageType(msg))
+		if msg.Type == chat.FunctionCallItem {
+			if intent := msg.Call().Intent(); intent != "" {
+				label += " [" + string(intent) + "]"
+			}
+		}
 		prefix := "  "
-		if m.selected == i+1 {
+		if selected == i+1 {
 			prefix = "> "
 		}
 		if collapsible(msg) {
-			if !m.isExpanded(i) {
+			if !expanded(i) {
 				if msg.Summary != "" {
 					label += " — " + msg.Summary
 				}
@@ -1256,7 +1307,7 @@ func (m *model) transcript() (string, []int) {
 		}
 		b.WriteString("\n")
 	}
-	for _, n := range m.notes {
+	for _, n := range notes {
 		fmt.Fprintf(&b, "%s\n", wrap.Render(n))
 	}
 	return b.String(), lines
@@ -1283,7 +1334,7 @@ func (m *model) status() string {
 	if !m.waitStarted.IsZero() {
 		elapsed := time.Since(m.waitStarted).Truncate(time.Second).String()
 		status := m.activity + " · " + elapsed
-		if lipgloss.Width(status) > m.width {
+		if lipgloss.Width(status) > m.paneWidth() {
 			// Keep the counter visible even when the activity text is clipped.
 			status = elapsed + " · " + m.activity
 		}
@@ -1312,9 +1363,9 @@ func (m *model) status() string {
 
 func (m *model) keyHints() string {
 	const hints = "↑/↓ browse (↑ from empty input) · pgup/pgdn page · space expand/collapse\n" +
-		"dd delete · i edit · o/O insert below/above · cc clear and edit\n" +
-		"esc back/cancel · enter send/save · ctrl+j newline · ctrl+r commands · /help"
-	return dim.Render(lipgloss.Wrap(hints, max(1, m.width), ""))
+		"dd delete · i edit\no/O insert below/above · cc clear and edit\n" +
+		"esc back/cancel · enter send/save · ctrl+j newline · ctrl+r commands · ctrl+g session tree · /help"
+	return dim.Render(lipgloss.Wrap(hints, max(1, m.paneWidth()), ""))
 }
 
 func (m *model) View() tea.View {
@@ -1328,19 +1379,44 @@ func (m *model) View() tea.View {
 		v.AltScreen = true
 		return v
 	}
+	wide := m.width >= sidebarMinWidth
+	active := mainSessionKey
+	if m.minionPane.active != nil {
+		active = m.minionPane.active.id
+	}
+	var content string
+	if m.sidebar.focused && !wide {
+		content = m.sidebar.view(m.sidebarSections(), active, m.width, m.height)
+	} else {
+		if m.minionPane.active != nil {
+			content = m.minionView()
+		} else {
+			content = m.mainView()
+		}
+		if wide {
+			side := m.sidebar.view(m.sidebarSections(), active, sidebarWidth, m.height)
+			divider := dim.Render(strings.TrimSuffix(strings.Repeat("│\n", max(m.height, 1)), "\n"))
+			pane := lipgloss.NewStyle().MaxWidth(m.paneWidth()).MaxHeight(m.height).Render(content)
+			content = lipgloss.JoinHorizontal(lipgloss.Top, side, divider, pane)
+		}
+	}
+	v := tea.NewView(content)
+	v.AltScreen = true
+	return v
+}
+
+func (m *model) mainView() string {
 	header := bold.Render("kikka") + dim.Render(" · "+m.modelID)
 	if m.cfg.Log != nil {
 		header += dim.Render(" · log " + m.cfg.Log.Path())
 	}
 	status := roleStyle[toolRole].Render(m.status())
 
-	v := tea.NewView(strings.Join([]string{
-		lipgloss.NewStyle().MaxWidth(m.width).Render(header),
+	return strings.Join([]string{
+		lipgloss.NewStyle().MaxWidth(m.paneWidth()).Render(header),
 		m.vp.View(),
-		lipgloss.NewStyle().MaxWidth(m.width).Render(status),
+		lipgloss.NewStyle().MaxWidth(m.paneWidth()).Render(status),
 		m.ta.View(),
 		m.keyHints(),
-	}, "\n"))
-	v.AltScreen = true
-	return v
+	}, "\n")
 }

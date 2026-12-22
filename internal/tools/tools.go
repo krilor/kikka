@@ -29,10 +29,14 @@ func Execute(ctx context.Context, tc chat.FunctionCall) string {
 		return fmt.Sprintf("error: unknown tool %q", tc.Name)
 	}
 	var args struct {
-		Command string `json:"command"`
+		Command string      `json:"command"`
+		Intent  chat.Intent `json:"intent"`
 	}
 	if err := json.Unmarshal([]byte(tc.Arguments), &args); err != nil || strings.TrimSpace(args.Command) == "" {
-		return `error: expected arguments {"command": "<bash command>"}`
+		return `error: expected a non-empty command and intent (discovery, execution, or verification)`
+	}
+	if err := args.Intent.Validate(); err != nil {
+		return "error: " + err.Error()
 	}
 	return RunBash(ctx, args.Command, Timeout)
 }
