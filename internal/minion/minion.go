@@ -66,31 +66,28 @@ func Definition() chat.ToolDef {
 
 // Run uses the same provider and bash executor as the parent, but does not
 // expose delegation recursively. req is a fresh, worker-owned request. onItems
-// receives newly appended items for display, separate from the final report.
+// receives newly appended items and each model response’s usage for display.
 // The observer must not retain or modify the slice.
-func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, id string, req chat.Request, onItems func([]chat.Item)) (string, error) {
+func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, id string, req chat.Request, onItems func([]chat.Item, chat.Usage)) (string, error) {
 	for range maxRounds {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		start := time.Now()
 		resp, err := provider.Complete(ctx, req)
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else if err == nil && resp.Error != nil {
+			err = fmt.Errorf("%s", resp.Error.Message)
 		}
 		if err != nil {
+			onItems(nil, resp.Usage)
 			return "", err
-		}
-		if resp.Error != nil {
-			return "", fmt.Errorf("%s", resp.Error.Message)
 		}
 		at := time.Now()
 		first := len(req.Input)
-		req.Input = append(req.Input, resp.Output...)
-		for i := first; i < len(req.Input); i++ {
-			req.Input[i].Timing = chat.Timing{At: at, Elapsed: at.Sub(start)}
-		}
-		onItems(req.Input[first:])
+		req.Input = resp.AppendOutput(req.Input, chat.Timing{At: at, Elapsed: at.Sub(start)})
+		onItems(req.Input[first:], resp.Usage)
 		if resp.Status != "" && resp.Status != "completed" {
 			if details := resp.IncompleteDetails; details != nil && details.Reason != "" {
 				return "", fmt.Errorf("response %s: %s", resp.Status, details.Reason)
@@ -122,7 +119,7 @@ func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, id st
 			item := chat.ToolResult(call.CallID, output)
 			item.Timing = chat.Timing{At: at, Elapsed: at.Sub(start)}
 			req.Input = append(req.Input, item)
-			onItems([]chat.Item{item})
+			onItems([]chat.Item{item}, chat.Usage{})
 		}
 	}
 	return "", fmt.Errorf("request limit reached")

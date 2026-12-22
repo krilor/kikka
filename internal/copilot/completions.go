@@ -48,9 +48,10 @@ type completionResponse struct {
 		FinishReason string            `json:"finish_reason"`
 	} `json:"choices"`
 	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
+		PromptTokens        int                    `json:"prompt_tokens"`
+		CompletionTokens    int                    `json:"completion_tokens"`
+		TotalTokens         int                    `json:"total_tokens"`
+		PromptTokensDetails chat.InputTokenDetails `json:"prompt_tokens_details"`
 	} `json:"usage"`
 }
 
@@ -113,13 +114,15 @@ func toCompletionRequest(req chat.Request) completionRequest {
 }
 
 func fromCompletionResponse(r completionResponse) (chat.Response, error) {
-	if len(r.Choices) == 0 {
-		return chat.Response{}, errors.New("chat completion: no choices in response")
-	}
-	choice := r.Choices[0]
-	out := chat.Response{Status: "completed", Usage: chat.Usage{
+	out := chat.Response{Usage: chat.Usage{
 		InputTokens: r.Usage.PromptTokens, OutputTokens: r.Usage.CompletionTokens, TotalTokens: r.Usage.TotalTokens,
+		InputTokensDetails: r.Usage.PromptTokensDetails,
 	}}
+	if len(r.Choices) == 0 {
+		return out, errors.New("chat completion: no choices in response")
+	}
+	out.Status = "completed"
+	choice := r.Choices[0]
 	switch choice.FinishReason {
 	case "", "stop", "tool_calls":
 	case "length":

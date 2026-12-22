@@ -192,10 +192,10 @@ func (c *Client) Complete(ctx context.Context, req chat.Request) (chat.Response,
 		return chat.Response{}, err
 	}
 	if out.Error != nil {
-		return chat.Response{}, fmt.Errorf("responses: %s", out.Error.Message)
+		return out, fmt.Errorf("responses: %s", out.Error.Message)
 	}
 	if len(out.Output) == 0 && (out.Status == "" || out.Status == "completed") {
-		return chat.Response{}, errors.New("responses: no output in response")
+		return out, errors.New("responses: no output in response")
 	}
 	return out, nil
 }

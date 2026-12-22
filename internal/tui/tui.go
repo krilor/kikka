@@ -122,6 +122,7 @@ type model struct {
 	models        []chat.Model
 	notes         []string
 	systemTiming  chat.Timing
+	usage         chat.Usage // Parent requests plus any usage restored from disk.
 	draftStarted  time.Time
 
 	searching    bool
@@ -205,6 +206,12 @@ func New(cfg Config) tea.Model {
 		}
 		m.msgs = slices.Clone(cfg.Resume.Input)
 		m.systemTiming = cfg.Resume.SystemTiming
+		m.usage = cfg.Resume.Usage
+		for i, usage := range cfg.Resume.InputUsage {
+			if i >= 0 && i < len(m.msgs) {
+				m.msgs[i].Usage = usage
+			}
+		}
 		for i, timing := range cfg.Resume.InputTiming[:min(len(m.msgs), len(cfg.Resume.InputTiming))] {
 			m.msgs[i].Timing = timing
 		}
@@ -227,8 +234,15 @@ func (m *model) Session() session.State {
 		m.cancel()
 	}
 	m.cancelMinions()
-	state := session.State{Model: m.modelID, MinionModel: m.minionModelID, Instructions: m.system, Input: slices.Clone(m.msgs), SystemTiming: m.systemTiming}
+	state := session.State{Model: m.modelID, MinionModel: m.minionModelID, Instructions: m.system, Input: slices.Clone(m.msgs), SystemTiming: m.systemTiming, Usage: m.sessionUsage()}
 	for i, item := range m.msgs {
+		if item.Usage != (chat.Usage{}) {
+			if state.InputUsage == nil {
+				state.InputUsage = make(map[int]chat.Usage)
+			}
+			state.InputUsage[i] = item.Usage
+			state.Input[i].Usage = chat.Usage{}
+		}
 		if item.Summary != "" {
 			if state.InputSummaries == nil {
 				state.InputSummaries = make(map[int]string)
@@ -310,6 +324,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case completionMsg:
 		m.finishWait()
+		m.usage.Add(msg.resp.Usage)
 		if msg.err == nil && (msg.resp.Status == "" || msg.resp.Status == "completed") &&
 			m.minions.lazy && len(chat.Pending(msg.resp.Output)) == 0 {
 			if len(m.minions.running)+len(m.minions.ready) > 0 {
@@ -319,11 +334,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		start := len(m.msgs)
 		if msg.err != nil {
-			m.note(errStyle.Render("error: "+msg.err.Error()) + timingLabel(msg.timing))
+			m.note(errStyle.Render("error: "+msg.err.Error()) + usageLabel(msg.resp.Usage) + timingLabel(msg.timing))
 		} else {
-			for _, item := range msg.resp.Output {
-				item.Timing = msg.timing
-				m.msgs = append(m.msgs, item)
+			m.msgs = msg.resp.AppendOutput(m.msgs, msg.timing)
+			for _, item := range m.msgs[start:] {
 				if item.Type == chat.FunctionCallItem {
 					m.logTimed(msg.timing, "tool_call", item)
 				}
@@ -332,7 +346,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if details := msg.resp.IncompleteDetails; details != nil && details.Reason != "" {
 					status += ": " + details.Reason
 				}
-				m.note(dim.Render("response "+status) + timingLabel(msg.timing))
+				note := dim.Render("response " + status)
+				if len(m.msgs) == start {
+					note += usageLabel(msg.resp.Usage)
+				}
+				m.note(note + timingLabel(msg.timing))
 			}
 		}
 		m.refresh()
@@ -925,6 +943,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 			m.msgs[m.editIdx] = chat.TextMessage(item.Role, text)
 		}
 		m.msgs[m.editIdx].Timing = item.Timing
+		m.msgs[m.editIdx].Usage = item.Usage
 		m.logTimed(finished(m.draftStarted), "message_edit", map[string]any{"index": m.editIdx + 1, "content": text})
 		m.edit = editNone
 	case m.edit == insertMessage:
@@ -1043,6 +1062,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		m.cancelMinions()
 		m.minions.running, m.minions.ready, m.minions.sessions = nil, nil, nil
 		clearedCount := len(m.msgs)
+		m.usage = chat.Usage{}
 		m.msgs = nil
 		m.notes = nil
 		m.toggled = make(map[int]bool)
@@ -1301,17 +1321,19 @@ func (m *model) renderConversation(system string, systemTiming chat.Timing, item
 		if selected == i+1 {
 			prefix = "> "
 		}
+		style := roleStyle[itemRole(msg)]
 		if collapsible(msg) {
 			if !expanded(i) {
+				header := style.Render(prefix+label) + usageLabel(msg.Usage)
 				if msg.Summary != "" {
-					label += " — " + msg.Summary
+					header += style.Render(" — " + msg.Summary)
 				}
-				fmt.Fprintln(&b, wrap.Render(roleStyle[itemRole(msg)].Render(prefix+label)+dim.Render(" ▸ collapsed")+timingLabel(msg.Timing)))
+				fmt.Fprintln(&b, wrap.Render(header+dim.Render(" ▸ collapsed")+timingLabel(msg.Timing)))
 				continue
 			}
 			label += " ▾"
 		}
-		fmt.Fprintln(&b, wrap.Render(roleStyle[itemRole(msg)].Render(prefix+label)+timingLabel(msg.Timing)))
+		fmt.Fprintln(&b, wrap.Render(style.Render(prefix+label)+usageLabel(msg.Usage)+timingLabel(msg.Timing)))
 		if msg.Type == chat.FunctionCallItem {
 			tc := msg.Call()
 			fmt.Fprintf(&b, "%s\n", wrap.Render(bold.Render("→ "+tc.Name+": ")+tc.Describe()))
@@ -1419,7 +1441,7 @@ func (m *model) View() tea.View {
 }
 
 func (m *model) mainView() string {
-	header := bold.Render("kikka") + dim.Render(" · "+m.modelID)
+	header := bold.Render("kikka") + dim.Render(" · tokens "+formatUsage(m.sessionUsage())+" · "+m.modelID)
 	if m.cfg.Log != nil {
 		header += dim.Render(" · log " + m.cfg.Log.Path())
 	}

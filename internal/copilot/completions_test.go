@@ -56,7 +56,7 @@ func TestToCompletionRequestPreservesDeveloperMessage(t *testing.T) {
 func TestFromCompletionResponseMapsIncompleteAndUsage(t *testing.T) {
 	var wire completionResponse
 	err := json.Unmarshal([]byte(`{"choices":[{"finish_reason":"length","message":{"content":"partial"}}],
-		"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}}`), &wire)
+		"usage":{"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":9},"completion_tokens":4,"total_tokens":16}}`), &wire)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestFromCompletionResponseMapsIncompleteAndUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resp.Status != "incomplete" || resp.IncompleteDetails == nil || resp.IncompleteDetails.Reason != "max_output_tokens" ||
-		resp.Usage != (chat.Usage{InputTokens: 12, OutputTokens: 4, TotalTokens: 16}) ||
+		resp.Usage != (chat.Usage{InputTokens: 12, OutputTokens: 4, TotalTokens: 16, InputTokensDetails: chat.InputTokenDetails{CachedTokens: 9}}) ||
 		len(resp.Output) != 1 || resp.Output[0].Text() != "partial" {
 		t.Errorf("response = %+v", resp)
 	}

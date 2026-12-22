@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -43,6 +44,7 @@ type Item struct {
 	Output    json.RawMessage `json:"output,omitempty"`
 	Status    string          `json:"status,omitempty"`
 	Timing    Timing          `json:"-"` // Never sent to the provider.
+	Usage     Usage           `json:"-"` // Display-only; recorded once per response.
 	Summary   string          `json:"-"` // Display-only tool call title.
 	extra     map[string]json.RawMessage
 }
@@ -203,10 +205,22 @@ type Request struct {
 	Include []string  `json:"include,omitempty"`
 }
 
+type InputTokenDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
 type Usage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
-	TotalTokens  int `json:"total_tokens"`
+	InputTokens        int               `json:"input_tokens"`
+	OutputTokens       int               `json:"output_tokens"`
+	TotalTokens        int               `json:"total_tokens"`
+	InputTokensDetails InputTokenDetails `json:"input_tokens_details,omitzero"`
+}
+
+func (u *Usage) Add(other Usage) {
+	u.InputTokens += other.InputTokens
+	u.OutputTokens += other.OutputTokens
+	u.TotalTokens += other.TotalTokens
+	u.InputTokensDetails.CachedTokens += other.InputTokensDetails.CachedTokens
 }
 
 type IncompleteDetails struct {
@@ -224,6 +238,26 @@ type Response struct {
 	Error             *ResponseError     `json:"error"`
 	IncompleteDetails *IncompleteDetails `json:"incomplete_details"`
 	Usage             Usage              `json:"usage"`
+}
+
+// AppendOutput records response metadata on the appended items, preferring the
+// assistant text row for usage and falling back to a tool call or the first row.
+func (r Response) AppendOutput(input []Item, timing Timing) []Item {
+	start := len(input)
+	input = append(input, r.Output...)
+	items := input[start:]
+	if len(items) == 0 {
+		return input
+	}
+	for i := range items {
+		items[i].Timing = timing
+	}
+	row := slices.IndexFunc(items, func(item Item) bool { return item.Type == Message && item.Role == Assistant })
+	if row < 0 {
+		row = slices.IndexFunc(items, func(item Item) bool { return item.Type == FunctionCallItem })
+	}
+	items[max(row, 0)].Usage = r.Usage
+	return input
 }
 
 type Model struct {

@@ -142,7 +142,7 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 			{"type":"reasoning","content":[]},
 			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]},
 			{"type":"function_call","call_id":"c9","name":"bash","arguments":"{\"command\":\"ls\"}"}
-		],"usage":{"input_tokens":4,"output_tokens":5,"total_tokens":9}}`)
+		],"usage":{"input_tokens":4,"input_tokens_details":{"cached_tokens":3},"output_tokens":5,"total_tokens":9}}`)
 	})
 	if _, err := c.Models(context.Background()); err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 	if len(resp.Output) != 3 || resp.Output[0].Type != "reasoning" || resp.Output[1].Text() != "hello" || resp.Output[2].CallID != "c9" {
 		t.Errorf("message = %+v", resp.Output)
 	}
-	if resp.Status != "completed" || resp.Usage.TotalTokens != 9 {
+	if resp.Status != "completed" || resp.Usage.TotalTokens != 9 || resp.Usage.InputTokensDetails.CachedTokens != 3 {
 		t.Errorf("finish=%q usage=%+v", resp.Status, resp.Usage)
 	}
 }

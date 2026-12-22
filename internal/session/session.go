@@ -14,14 +14,16 @@ import (
 
 // State contains the conversation as it was when the TUI closed.
 type State struct {
-	Model          string         `json:"model"`
-	MinionModel    string         `json:"minion_model,omitempty"`
-	Instructions   string         `json:"instructions"`
-	Input          []chat.Item    `json:"input"`
-	Draft          string         `json:"draft,omitempty"`
-	SystemTiming   chat.Timing    `json:"system_timing,omitzero"`
-	InputTiming    []chat.Timing  `json:"input_timing,omitempty"`    // Indexed like Input.
-	InputSummaries map[int]string `json:"input_summaries,omitempty"` // Indexed like Input.
+	Model          string             `json:"model"`
+	MinionModel    string             `json:"minion_model,omitempty"`
+	Instructions   string             `json:"instructions"`
+	Input          []chat.Item        `json:"input"`
+	Draft          string             `json:"draft,omitempty"`
+	SystemTiming   chat.Timing        `json:"system_timing,omitzero"`
+	InputTiming    []chat.Timing      `json:"input_timing,omitempty"`    // Indexed like Input.
+	InputSummaries map[int]string     `json:"input_summaries,omitempty"` // Indexed like Input.
+	InputUsage     map[int]chat.Usage `json:"input_usage,omitempty"`     // Indexed like Input.
+	Usage          chat.Usage         `json:"usage,omitzero"`            // Includes requests no longer in Input.
 }
 
 var validID = regexp.MustCompile(`^[A-Z2-7]{26,}$`)

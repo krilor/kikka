@@ -23,20 +23,28 @@ type minionSession struct {
 
 	mu      sync.Mutex
 	items   []chat.Item
+	usage   chat.Usage
 	changed chan struct{} // Coalesces updates without blocking the worker.
 }
 
-func (s *minionSession) appendItems(items []chat.Item) {
-	if len(items) == 0 {
+func (s *minionSession) appendItems(items []chat.Item, usage chat.Usage) {
+	if len(items) == 0 && usage == (chat.Usage{}) {
 		return
 	}
 	s.mu.Lock()
 	s.items = append(s.items, items...)
+	s.usage.Add(usage)
 	s.mu.Unlock()
 	select {
 	case s.changed <- struct{}{}:
 	default:
 	}
+}
+
+func (s *minionSession) tokenUsage() chat.Usage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.usage
 }
 
 type minionProgressMsg struct {
@@ -182,7 +190,7 @@ func (m *model) minionView() string {
 	b := &m.minionPane
 	s := b.active
 	clip := lipgloss.NewStyle().MaxWidth(m.paneWidth())
-	header := fmt.Sprintf("%s · %s · %s · %s · read-only", s.id, s.mode, sessionDetail(s.status, s.intent), s.model)
+	header := fmt.Sprintf("%s · tokens %s · %s · %s · %s · read-only", s.id, formatUsage(s.tokenUsage()), s.mode, sessionDetail(s.status, s.intent), s.model)
 	return strings.Join([]string{
 		clip.Render(bold.Render(header)), b.vp.View(),
 		clip.Render(dim.Render("↑/↓ scroll · pgup/pgdn page · Esc tree · Ctrl+G parent")),

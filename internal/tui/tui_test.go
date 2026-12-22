@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/krilor/kikka/internal/chat"
 	"github.com/krilor/kikka/internal/session"
@@ -836,7 +837,7 @@ func TestToolSummaryIsAsynchronousAndDisplayOnly(t *testing.T) {
 	}
 	m.msgs = append(m.msgs, chat.ToolResult(result.callID, result.output))
 	m.Update(batch[1]())
-	if got := m.vp.GetContent(); !strings.Contains(got, "tool call (bash) [execution] — "+title) || strings.Contains(got, "echo hello") || strings.Count(got, title) != 1 {
+	if got := ansi.Strip(m.vp.GetContent()); !strings.Contains(got, "tool call (bash) [execution] — "+title) || strings.Contains(got, "echo hello") || strings.Count(got, title) != 1 {
 		t.Fatalf("expected the summary only in the collapsed call title: %q", got)
 	}
 	press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace)
