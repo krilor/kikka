@@ -56,9 +56,6 @@ type completionResponse struct {
 
 func toCompletionRequest(req chat.Request) completionRequest {
 	out := completionRequest{Model: req.Model, Messages: make([]completionMessage, 0, len(req.Input)+1)}
-	if req.Instructions != "" {
-		out.Messages = append(out.Messages, completionMessage{Role: chat.System, Content: &req.Instructions})
-	}
 	for _, t := range req.Tools {
 		tool := completionTool{Type: t.Type}
 		tool.Function.Name = t.Name

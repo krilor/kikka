@@ -35,14 +35,15 @@ func TestBlockingMinionSharesSetupButNotHistory(t *testing.T) {
 		t.Fatalf("got %d requests, want parent → worker → worker → parent", len(sp.reqs))
 	}
 	worker := sp.reqs[1]
-	if worker.Model != "m2" || worker.Instructions != "system" || len(worker.Input) != 2 ||
-		worker.Input[0].Role != chat.Developer || !strings.Contains(worker.Input[0].Text(), "project instructions") ||
-		worker.Input[1].Text() != "check the fixture" || len(worker.Tools) != 1 ||
+	if worker.Model != "m2" || len(worker.Input) != 3 ||
+		worker.Input[0].Text() != `<context type="system" from=""/>`+"\n\nsystem" ||
+		worker.Input[1].Role != chat.Developer || !strings.Contains(worker.Input[1].Text(), "project instructions") ||
+		worker.Input[2].Text() != "check the fixture" || len(worker.Tools) != 1 ||
 		worker.Tools[0].Name != chat.BashTool || !strings.Contains(string(worker.Tools[0].Parameters), `"required": ["command", "intent"]`) ||
 		!strings.Contains(worker.Tools[0].Description, "environment snapshot") {
 		t.Fatalf("wrong minion setup: %+v", worker)
 	}
-	if got := sp.reqs[2].Input[3]; got.CallID != "worker-call" || !strings.Contains(got.Text(), "fixture") {
+	if got := sp.reqs[2].Input[4]; got.CallID != "worker-call" || !strings.Contains(got.Text(), "fixture") {
 		t.Fatalf("minion did not receive bash output: %+v", got)
 	}
 	parent := sp.reqs[3]

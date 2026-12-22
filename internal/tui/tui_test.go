@@ -83,9 +83,10 @@ func TestAgentsInRequestsAndTranscript(t *testing.T) {
 		t.Fatalf("got %d requests; want 2", len(fp.reqs))
 	}
 	for i, req := range fp.reqs {
-		if req.Instructions != "sys" || len(req.Input) != 2+2*i ||
-			req.Input[0].Type != chat.Message || req.Input[0].Role != chat.Developer || req.Input[0].Text() != section ||
-			req.Input[1].Role != chat.User || req.Input[1].Text() != "first question" {
+		if len(req.Input) != 3+2*i ||
+			req.Input[0].Role != chat.Developer || req.Input[0].Text() != `<context type="system" from=""/>`+"\n\nsys" ||
+			req.Input[1].Role != chat.Developer || !strings.HasPrefix(req.Input[1].Text(), `<context type="project-instructions" from=".AGENTS.md"/>`+"\n\n") || !strings.HasSuffix(req.Input[1].Text(), section) ||
+			req.Input[2].Role != chat.User || req.Input[2].Text() != "first question" {
 			t.Errorf("unexpected request %d: %+v", i, req)
 		}
 	}
@@ -118,13 +119,13 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	if len(sp.reqs) != 2 {
 		t.Fatalf("expected the tool result to be sent back automatically, got %d calls", len(sp.reqs))
 	}
-	if r := sp.reqs[0]; r.Instructions != "sys" || r.Model != "m1" || len(r.Tools) != 2 || r.Tools[0].Name != chat.BashTool {
+	if r := sp.reqs[0]; r.Model != "m1" || len(r.Tools) != 2 || r.Tools[0].Name != chat.BashTool {
 		t.Errorf("request = %+v", r)
 	}
 	got := sp.reqs[1].Input
-	if len(got) != 4 || got[1].Role != chat.Assistant || got[1].Text() != "I will use a tool" ||
-		got[2].Type != chat.FunctionCallItem || got[2].Call() != call ||
-		got[3].Type != chat.FunctionCallOutput || got[3].CallID != "c1" || got[3].Text() != "<stdout>\nhello\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
+	if len(got) != 5 || got[1].Role != chat.User || got[2].Role != chat.Assistant || got[2].Text() != "I will use a tool" ||
+		got[3].Type != chat.FunctionCallItem || got[3].Call() != call ||
+		got[4].Type != chat.FunctionCallOutput || got[4].CallID != "c1" || got[4].Text() != "<stdout>\nhello\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
 		t.Errorf("second request messages = %+v", got)
 	}
 	if last := m.msgs[len(m.msgs)-1]; last.Text() != "done" || m.busy {
@@ -208,7 +209,7 @@ func TestEditSystemAndMessageThenRetry(t *testing.T) {
 		t.Fatalf("want 2 calls, got %d", len(fp.reqs))
 	}
 	r := fp.reqs[1]
-	if r.Instructions != "new sys" || len(r.Input) != 1 || r.Input[0].Text() != "edited" {
+	if len(r.Input) != 2 || r.Input[0].Text() != `<context type="system" from=""/>`+"\n\nnew sys" || r.Input[1].Text() != "edited" {
 		t.Errorf("retry request = %+v", r)
 	}
 }
@@ -657,8 +658,8 @@ func TestResumeRestoresConversationWithoutSending(t *testing.T) {
 		t.Fatalf("got %d requests; want 1", len(fp.reqs))
 	}
 	req := fp.reqs[0]
-	if req.Model != saved.Model || req.Instructions != saved.Instructions || len(req.Input) != 2 ||
-		req.Input[0].Text() != saved.Input[0].Text() || req.Input[1].Text() != saved.Draft {
+	if req.Model != saved.Model || len(req.Input) != 3 ||
+		req.Input[0].Text() != `<context type="system" from=""/>`+"\n\n"+saved.Instructions || req.Input[1].Text() != saved.Input[0].Text() || req.Input[2].Text() != saved.Draft {
 		t.Fatalf("unexpected resumed request: %+v", req)
 	}
 }
@@ -688,7 +689,7 @@ func TestPromptTimingSurvivesResumeButStaysOffWire(t *testing.T) {
 	if prompt.Timing.At.IsZero() || prompt.Timing.Elapsed < time.Second || !m.draftStarted.IsZero() {
 		t.Fatalf("unexpected prompt timing: %v (draft start %v)", prompt.Timing, m.draftStarted)
 	}
-	wire, err := json.Marshal(fp.reqs[0].Input[0])
+	wire, err := json.Marshal(fp.reqs[0].Input[1])
 	if err != nil || string(wire) != `{"type":"message","role":"user","content":"b"}` {
 		t.Fatalf("prompt on wire = %s, %v", wire, err)
 	}

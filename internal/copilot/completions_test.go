@@ -12,8 +12,9 @@ func TestToCompletionRequestGroupsParallelCalls(t *testing.T) {
 		return (chat.FunctionCall{CallID: id, Name: "bash", Arguments: "{}"}).Item()
 	}
 	req := toCompletionRequest(chat.Request{
-		Model: "m", Instructions: "sys", Tools: []chat.ToolDef{chat.BashToolDef()},
+		Model: "m", Tools: []chat.ToolDef{chat.BashToolDef()},
 		Input: []chat.Item{
+			chat.DeveloperMessage("system", "", "sys"),
 			chat.TextMessage(chat.User, "question"),
 			chat.AssistantMessage(new("checking"), "", "completed"),
 			call("a"), {Type: "reasoning"}, call("b"),
@@ -22,7 +23,7 @@ func TestToCompletionRequestGroupsParallelCalls(t *testing.T) {
 		},
 	})
 	msgs := req.Messages
-	if len(msgs) != 6 || msgs[0].Role != chat.System || *msgs[0].Content != "sys" || msgs[1].Role != chat.User {
+	if len(msgs) != 6 || msgs[0].Role != chat.Developer || *msgs[0].Content != `<context type="system" from=""/>`+"\n\nsys" || msgs[1].Role != chat.User {
 		t.Fatalf("messages = %+v", msgs)
 	}
 	if m := msgs[2]; m.Role != chat.Assistant || *m.Content != "checking" || len(m.ToolCalls) != 2 ||
@@ -40,15 +41,14 @@ func TestToCompletionRequestGroupsParallelCalls(t *testing.T) {
 
 func TestToCompletionRequestPreservesDeveloperMessage(t *testing.T) {
 	req := toCompletionRequest(chat.Request{
-		Instructions: "sys",
 		Input: []chat.Item{
-			chat.TextMessage(chat.Developer, "project rules"),
+			chat.DeveloperMessage("project-instructions", "AGENTS.md", "project rules"),
 			chat.TextMessage(chat.User, "question"),
 		},
 	})
 	msgs := req.Messages
-	if len(msgs) != 3 || msgs[0].Role != chat.System || msgs[1].Role != chat.Developer ||
-		*msgs[1].Content != "project rules" || msgs[2].Role != chat.User {
+	if len(msgs) != 2 || msgs[0].Role != chat.Developer ||
+		*msgs[0].Content != `<context type="project-instructions" from="AGENTS.md"/>`+"\n\nproject rules" || msgs[1].Role != chat.User {
 		t.Fatalf("messages = %+v", msgs)
 	}
 }

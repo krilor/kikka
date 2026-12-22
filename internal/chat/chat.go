@@ -92,6 +92,29 @@ func TextMessage(role Role, text string) Item {
 	return Item{Type: Message, Role: role, Content: textJSON(text)}
 }
 
+// DeveloperMessage adds stable source metadata to a developer message.
+func DeveloperMessage(contextType, from, text string) Item {
+	attr := strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;")
+	header := fmt.Sprintf(`<context type="%s" from="%s"/>`, attr.Replace(contextType), attr.Replace(from))
+	return TextMessage(Developer, header+"\n\n"+text)
+}
+
+// EnsureDeveloperContext prefixes unannotated developer messages with a generic
+// context header, leaving messages that already carry one unchanged.
+func EnsureDeveloperContext(items []Item) []Item {
+	for i := range items {
+		if items[i].Type != Message || items[i].Role != Developer {
+			continue
+		}
+		text := items[i].Text()
+		if strings.HasPrefix(text, "<context ") && strings.Contains(text, "/>\n\n") {
+			continue
+		}
+		items[i] = DeveloperMessage("message", "", text)
+	}
+	return items
+}
+
 // AssistantMessage constructs output text and refusal parts for a translated reply.
 func AssistantMessage(text *string, refusal, status string) Item {
 	parts := make([]map[string]any, 0, 2)
@@ -173,12 +196,11 @@ type ToolDef struct {
 }
 
 type Request struct {
-	Model        string    `json:"model"`
-	Instructions string    `json:"instructions,omitempty"`
-	Input        []Item    `json:"input"`
-	Tools        []ToolDef `json:"tools,omitempty"`
-	Store        bool      `json:"store"`
-	Include      []string  `json:"include,omitempty"`
+	Model   string    `json:"model"`
+	Input   []Item    `json:"input"`
+	Tools   []ToolDef `json:"tools,omitempty"`
+	Store   bool      `json:"store"`
+	Include []string  `json:"include,omitempty"`
 }
 
 type Usage struct {

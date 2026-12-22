@@ -37,7 +37,7 @@ func TestCompleteSendsSystemAndToolsAndParsesToolCall(t *testing.T) {
 			return
 		}
 		msgs := req["messages"].([]any)
-		if first := msgs[0].(map[string]any); first["role"] != "system" || first["content"] != "sys" {
+		if first := msgs[0].(map[string]any); first["role"] != "developer" || first["content"] != `<context type="system" from=""/>`+"\n\nsys" {
 			t.Errorf("first message = %v", first)
 		}
 		if len(req["tools"].([]any)) != 1 {
@@ -49,10 +49,9 @@ func TestCompleteSendsSystemAndToolsAndParsesToolCall(t *testing.T) {
 		writeTestResponse(t, w, `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}}],"usage":{"total_tokens":3}}`)
 	})
 	resp, err := c.Complete(context.Background(), chat.Request{
-		Model:        "m",
-		Instructions: "sys",
-		Input:        []chat.Item{chat.TextMessage(chat.User, "hi")},
-		Tools:        []chat.ToolDef{chat.BashToolDef()},
+		Model: "m",
+		Input: []chat.Item{chat.DeveloperMessage("system", "", "sys"), chat.TextMessage(chat.User, "hi")},
+		Tools: []chat.ToolDef{chat.BashToolDef()},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -149,9 +148,9 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := c.Complete(context.Background(), chat.Request{
-		Model:        "r",
-		Instructions: "sys",
+		Model: "r",
 		Input: []chat.Item{
+			chat.DeveloperMessage("system", "", "sys"),
 			chat.TextMessage(chat.User, "hi"),
 			(chat.FunctionCall{CallID: "c1", Name: "bash", Arguments: "{}"}).Item(),
 			chat.ToolResult("c1", "out"),
@@ -161,7 +160,7 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != "/responses" || body["instructions"] != "sys" || body["store"] != false {
+	if path != "/responses" || body["instructions"] != nil || body["store"] != false {
 		t.Errorf("path=%s body=%v", path, body)
 	}
 	input := body["input"].([]any)
@@ -170,10 +169,13 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 		m := it.(map[string]any)
 		types = append(types, m["type"].(string))
 	}
-	if strings.Join(types, ",") != "message,function_call,function_call_output" {
+	if strings.Join(types, ",") != "message,message,function_call,function_call_output" {
 		t.Errorf("input types = %v", types)
 	}
-	if last := input[2].(map[string]any); last["call_id"] != "c1" || last["output"] != "out" {
+	if first := input[0].(map[string]any); first["role"] != "developer" || first["content"] != `<context type="system" from=""/>`+"\n\nsys" {
+		t.Errorf("first input = %v", first)
+	}
+	if last := input[3].(map[string]any); last["call_id"] != "c1" || last["output"] != "out" {
 		t.Errorf("tool output item = %v", last)
 	}
 	tool := body["tools"].([]any)[0].(map[string]any)

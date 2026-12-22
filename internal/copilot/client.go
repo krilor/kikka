@@ -179,6 +179,7 @@ func (c *Client) Complete(ctx context.Context, req chat.Request) (chat.Response,
 	if req.Input == nil {
 		req.Input = []chat.Item{}
 	}
+	req.Input = chat.EnsureDeveloperContext(req.Input)
 	if path == endpointChat {
 		var out completionResponse
 		if err := c.infer(ctx, path, toCompletionRequest(req), &out); err != nil {

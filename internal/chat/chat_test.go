@@ -27,3 +27,17 @@ func TestPending(t *testing.T) {
 		t.Fatalf("want none pending, got %v", got)
 	}
 }
+
+func TestDeveloperContextHeaders(t *testing.T) {
+	items := []Item{
+		TextMessage(Developer, "rules"),
+		DeveloperMessage("project", "a&b.md", "project rules"),
+		TextMessage(User, "question"),
+	}
+	got := EnsureDeveloperContext(items)
+	if got[0].Text() != `<context type="message" from=""/>`+"\n\nrules" ||
+		got[1].Text() != `<context type="project" from="a&amp;b.md"/>`+"\n\nproject rules" ||
+		got[2].Text() != "question" {
+		t.Fatalf("contextualized messages = %+v", got)
+	}
+}

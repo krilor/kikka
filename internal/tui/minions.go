@@ -45,7 +45,7 @@ func (m *model) startMinion(call chat.FunctionCall) tea.Cmd {
 	ctx, cancel := context.WithTimeout(context.Background(), minion.Timeout)
 	req := m.request(m.minionModelID, []chat.Item{chat.TextMessage(chat.User, task.Prompt)}, m.bashDefinitions())
 	worker := &minionSession{
-		id: id, mode: task.Mode, model: req.Model, system: req.Instructions,
+		id: id, mode: task.Mode, model: req.Model, system: m.system,
 		systemTiming: m.systemTiming, intent: task.Intent, callID: call.CallID, status: "running",
 		items: []chat.Item{chat.TextMessage(chat.User, task.Prompt)}, changed: make(chan struct{}, 1),
 	}

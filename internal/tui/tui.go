@@ -1152,17 +1152,21 @@ func (m *model) finishWait() {
 
 // request builds the shared request setup for both the parent and minions.
 func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) chat.Request {
+	devIndex := 0
+	if m.system != "" {
+		input = slices.Insert(input, devIndex, chat.DeveloperMessage("system", "", m.system))
+		devIndex++
+	}
 	req := chat.Request{
-		Model:        modelID,
-		Instructions: m.system,
-		Input:        input,
-		Tools:        defs,
-		Include:      []string{"reasoning.encrypted_content"},
+		Model:   modelID,
+		Input:   chat.EnsureDeveloperContext(input),
+		Tools:   defs,
+		Include: []string{"reasoning.encrypted_content"},
 	}
 	if m.cfg.Agents != "" {
 		section := `<section-agent-md>` + "\n" +
 			strings.TrimSuffix(m.cfg.Agents, "\n") + "\n</section-agent-md>"
-		req.Input = slices.Insert(req.Input, 0, chat.TextMessage(chat.Developer, section))
+		req.Input = slices.Insert(req.Input, devIndex, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
 	}
 	return req
 }
