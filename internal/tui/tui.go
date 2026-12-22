@@ -1317,6 +1317,13 @@ func (m *model) renderConversation(system string, systemTiming chat.Timing, item
 				}
 			}
 		}
+		if msg.CallID != "" && (msg.Type == chat.FunctionCallItem || msg.Type == chat.FunctionCallOutput) {
+			callID := []rune(msg.CallID)
+			if len(callID) > 6 {
+				callID = callID[len(callID)-6:]
+			}
+			label += " [id: " + string(callID) + "]"
+		}
 		prefix := "  "
 		if selected == i+1 {
 			prefix = "> "

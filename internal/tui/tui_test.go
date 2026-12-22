@@ -144,7 +144,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 		t.Errorf("unexpected tool execution timing: %v", m.msgs[3].Timing)
 	}
 	text := m.vp.GetContent()
-	for _, want := range []string{"[2] assistant ▾", "I will use a tool", "[3] tool call (bash) [execution]", "[4] tool result", "[5] assistant ▾", "done"} {
+	for _, want := range []string{"[2] assistant ▾", "I will use a tool", "[3] tool call (bash) [execution] [id: c1]", "[4] tool result [id: c1]", "[5] assistant ▾", "done"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("transcript missing %q", want)
 		}
@@ -154,11 +154,13 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 		t.Fatalf("call arguments and output should be collapsed: %q", text)
 	}
 	press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace)
-	if text := m.vp.GetContent(); !strings.Contains(text, "<exit_code>0</exit_code>") || strings.Contains(text, "echo hello") {
+	if text := m.vp.GetContent(); !strings.Contains(text, "[4] tool result [id: c1] ▾") ||
+		!strings.Contains(text, "<exit_code>0</exit_code>") || strings.Contains(text, "echo hello") {
 		t.Fatalf("expanding a result should not open its call: %q", text)
 	}
 	press(m, tea.KeySpace, tea.KeyUp, tea.KeySpace)
-	if text := m.vp.GetContent(); !strings.Contains(text, "echo hello") || !strings.Contains(text, "I will use a tool") ||
+	if text := m.vp.GetContent(); !strings.Contains(text, "[3] tool call (bash) [execution] [id: c1] ▾") ||
+		!strings.Contains(text, "echo hello") || !strings.Contains(text, "I will use a tool") ||
 		strings.Contains(text, "<exit_code>0</exit_code>") {
 		t.Fatalf("expanding a call should not open its result: %q", text)
 	}
@@ -672,6 +674,19 @@ func TestToolCallHeaderNamesTool(t *testing.T) {
 	}
 }
 
+func TestToolCallAndResultShowLastSixIDCharacters(t *testing.T) {
+	const id = "tool-call-1234567890"
+	m := newPicked(&fakeProvider{}, "system")
+	items := []chat.Item{
+		(chat.FunctionCall{CallID: id, Name: chat.BashTool}).Item(),
+		chat.ToolResult(id, "ok"),
+	}
+	text, _ := m.renderConversation(m.system, chat.Timing{}, items, nil, 0, func(int) bool { return false })
+	if strings.Count(text, "[id: 567890]") != 2 || strings.Contains(text, id) {
+		t.Fatalf("tool call and result should show only the matching ID suffix: %q", text)
+	}
+}
+
 func TestPromptTimingSurvivesResumeButStaysOffWire(t *testing.T) {
 	fp := &fakeProvider{reply: chat.Response{Output: []chat.Item{chat.TextMessage(chat.Assistant, "reply")}}}
 	m := newPicked(fp, "system")
@@ -837,7 +852,7 @@ func TestToolSummaryIsAsynchronousAndDisplayOnly(t *testing.T) {
 	}
 	m.msgs = append(m.msgs, chat.ToolResult(result.callID, result.output))
 	m.Update(batch[1]())
-	if got := ansi.Strip(m.vp.GetContent()); !strings.Contains(got, "tool call (bash) [execution] — "+title) || strings.Contains(got, "echo hello") || strings.Count(got, title) != 1 {
+	if got := ansi.Strip(m.vp.GetContent()); !strings.Contains(got, "tool call (bash) [execution] [id: c1] — "+title) || strings.Contains(got, "echo hello") || strings.Count(got, title) != 1 {
 		t.Fatalf("expected the summary only in the collapsed call title: %q", got)
 	}
 	press(m, tea.KeyUp, tea.KeyUp, tea.KeySpace)

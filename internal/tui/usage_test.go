@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/krilor/kikka/internal/chat"
 	"github.com/krilor/kikka/internal/session"
@@ -15,6 +16,7 @@ func TestResponseUsageVisibleOnCollapsedRowsAndInSessionTotal(t *testing.T) {
 	first := chat.Usage{InputTokens: 1450, OutputTokens: 145, InputTokensDetails: chat.InputTokenDetails{CachedTokens: 1131}}
 	second := chat.Usage{InputTokens: 550, OutputTokens: 5}
 	m := newPicked(&fakeProvider{}, "system")
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	call := (chat.FunctionCall{CallID: "c1", Name: chat.BashTool}).Item()
 	call.Status = "incomplete" // No tool execution for this fixture.
 	m.Update(completionMsg{resp: chat.Response{Usage: first, Output: []chat.Item{
@@ -24,7 +26,7 @@ func TestResponseUsageVisibleOnCollapsedRowsAndInSessionTotal(t *testing.T) {
 	m.toggled[1] = true // Collapse the assistant reply; tool calls start collapsed.
 	text, _ := m.transcript()
 	text = ansi.Strip(text)
-	for _, want := range []string{"assistant  1.45k(78%)/145 ▸ collapsed", "tool call (bash)  550(0%)/5 ▸ collapsed"} {
+	for _, want := range []string{"assistant  1.45k(78%)/145 ▸ collapsed", "tool call (bash) [id: c1]  550(0%)/5 ▸ collapsed"} {
 		if strings.Count(text, want) != 1 {
 			t.Errorf("expected one collapsed row with %q in %s", want, text)
 		}
