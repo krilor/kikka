@@ -71,10 +71,14 @@ func (m *model) sidebarSections() []sidebarSection {
 			branch = "└─ "
 		}
 		rows = append(rows, sidebarRow{
-			key: worker.id, label: worker.id, prefix: branch, detail: sessionDetail(worker.status, worker.intent),
+			key: worker.id, label: worker.id, prefix: branch, detail: minionSessionDetail(worker),
 		})
 	}
-	return []sidebarSection{{title: "Sessions · status / intent", rows: rows}}
+	return []sidebarSection{{title: "Sessions · status / intent / mode", rows: rows}}
+}
+
+func minionSessionDetail(worker *minionSession) string {
+	return sessionDetail(worker.status, worker.intent) + " · " + worker.mode
 }
 
 func sessionDetail(status string, intent chat.Intent) string {

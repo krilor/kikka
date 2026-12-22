@@ -365,7 +365,7 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 				t.Fatal("/tools should not send a model request")
 			}
 			got := m.vp.GetContent()
-			for _, want := range []string{"Tools available in this harness:", "bash (function)", "minion (function)", "Run a bash command", environment, "Parameters:", `"command"`, `"intent"`, `"discovery"`, `"execution"`, `"verification"`} {
+			for _, want := range []string{"Tools available in this harness:", "bash (function)", "minion (function)", "Run a bash command", environment, "Parameters:", `"command"`, `"intent"`, `"discovery"`, `"execution"`, `"verification"`, `"review"`} {
 				if !strings.Contains(got, want) {
 					t.Errorf("/tools output missing %q: %s", want, got)
 				}
@@ -390,7 +390,7 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 				}
 				intent := schema.Properties["intent"]
 				if !slices.Contains(schema.Required, "intent") || intent.Type != "string" ||
-					!slices.Equal(intent.Enum, []string{"discovery", "execution", "verification"}) {
+					!slices.Equal(intent.Enum, []string{"discovery", "execution", "verification", "review"}) {
 					t.Errorf("%s: expected required intent enum; schema = %s", tool.Name, tool.Parameters)
 				}
 			}

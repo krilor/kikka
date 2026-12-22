@@ -31,7 +31,7 @@ type Task struct {
 func Parse(arguments string) (Task, error) {
 	var task Task
 	if err := json.Unmarshal([]byte(arguments), &task); err != nil || strings.TrimSpace(task.Prompt) == "" {
-		return task, fmt.Errorf("expected a non-empty prompt, a mode, and intent (discovery, execution, or verification)")
+		return task, fmt.Errorf("expected a non-empty prompt, a mode, and intent (discovery, execution, verification, or review)")
 	}
 	if err := task.Intent.Validate(); err != nil {
 		return task, err

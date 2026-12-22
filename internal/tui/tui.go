@@ -1280,8 +1280,17 @@ func (m *model) renderConversation(system string, systemTiming chat.Timing, item
 
 		label := fmt.Sprintf("[%d] %s", i+1, messageType(msg))
 		if msg.Type == chat.FunctionCallItem {
-			if intent := msg.Call().Intent(); intent != "" {
+			call := msg.Call()
+			if intent := call.Intent(); intent != "" {
 				label += " [" + string(intent) + "]"
+			}
+			if call.Name == minion.Tool {
+				var args struct {
+					Mode string `json:"mode"`
+				}
+				if json.Unmarshal([]byte(call.Arguments), &args) == nil && args.Mode != "" {
+					label += " [" + args.Mode + "]"
+				}
 			}
 		}
 		prefix := "  "

@@ -33,7 +33,7 @@ func Execute(ctx context.Context, tc chat.FunctionCall) string {
 		Intent  chat.Intent `json:"intent"`
 	}
 	if err := json.Unmarshal([]byte(tc.Arguments), &args); err != nil || strings.TrimSpace(args.Command) == "" {
-		return `error: expected a non-empty command and intent (discovery, execution, or verification)`
+		return `error: expected a non-empty command and intent (discovery, execution, verification, or review)`
 	}
 	if err := args.Intent.Validate(); err != nil {
 		return "error: " + err.Error()

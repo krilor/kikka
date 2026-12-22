@@ -159,7 +159,7 @@ func TestMinionBashRequiresIntent(t *testing.T) {
 	if got.CallID != "worker-call" || !strings.HasPrefix(got.Text(), "error: missing intent") {
 		t.Errorf("expected worker bash call to be rejected: %+v", got)
 	}
-	if content, _ := m.transcript(); !strings.Contains(content, "tool call (minion) [verification]") {
+	if content, _ := m.transcript(); !strings.Contains(content, "tool call (minion) [verification]") || !strings.Contains(content, "[blocking]") {
 		t.Errorf("minion intent missing from transcript: %s", content)
 	}
 }
@@ -196,7 +196,7 @@ func TestBrowseBlockingMinionWhileParentIsBusy(t *testing.T) {
 
 	toggle := tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl}
 	m.Update(toggle)
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "└─ minion-1") || !strings.Contains(got, "running · verification") || !strings.Contains(got, "busy · verification") {
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "└─ minion-1") || !strings.Contains(got, "running · verification") || !strings.Contains(got, "blocking") || !strings.Contains(got, "busy · verification") {
 		t.Fatalf("missing running minion in picker: %s", got)
 	}
 	press(m, tea.KeyEnter)
@@ -240,7 +240,7 @@ func TestBrowseCompletedBackgroundMinionAndClear(t *testing.T) {
 	run(m, batch[1])
 	m.Update(batch[0]())
 	typeAndEnter(t, m, "/minions")
-	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "└─ minion-1") || !strings.Contains(got, "completed · verification") {
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "└─ minion-1") || !strings.Contains(got, "completed · verification") || !strings.Contains(got, "eager") {
 		t.Fatalf("missing completed session: %s", got)
 	}
 	press(m, tea.KeyEnter)
