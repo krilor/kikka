@@ -314,6 +314,19 @@ func TestModelPickerDisplaysAlignedCosts(t *testing.T) {
 	}
 }
 
+func TestModelCommandOpensPicker(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "")
+	typeAndEnter(t, m, "/model")
+	if !m.picking || m.pickingMinion || !m.pickingMainOnly {
+		t.Fatalf("expected main-model picker, picking=%v minion=%v mainOnly=%v", m.picking, m.pickingMinion, m.pickingMainOnly)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.picking || m.modelID != "m2" || m.minionModelID != "m1" {
+		t.Errorf("picker result: picking=%v main=%q minion=%q", m.picking, m.modelID, m.minionModelID)
+	}
+}
+
 func TestModelCommandRejectsUnlistedModel(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "")
 	typeAndEnter(t, m, "/model not-served")

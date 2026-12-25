@@ -35,7 +35,7 @@ const helpText = `commands:
   /edit N         edit message N (the number in brackets)
   /undo           remove the last message
   /retry          ask the model again (or run pending tool calls)
-  /model [id]     list models, or switch model
+  /model [id]     choose a model, or switch to an ID
   /minions        focus the session tree (ctrl+g also works while busy)
   /clear          start a new session and choose both models
   /log            show the log file path
@@ -115,7 +115,7 @@ var slashCommands = []slashCommand{
 	{"/edit", "Edit a message by its number"},
 	{"/undo", "Remove the last message"},
 	{"/retry", "Ask the model again or run pending tool calls"},
-	{"/model", "List or switch models"},
+	{"/model", "Choose or switch the main model"},
 	{"/minions", "Focus the session tree"},
 	{"/clear", "Start a new session and choose both models"},
 	{"/log", "Show the log file path"},
@@ -158,6 +158,7 @@ type model struct {
 	picking           bool
 	pickingMinion     bool
 	pickingAfterClear bool
+	pickingMainOnly   bool
 	modelsDone        bool
 	modelsErr         error
 	cursor            int
@@ -779,7 +780,7 @@ func (m *model) paletteKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *model) chooseSlashCommand(command slashCommand) tea.Cmd {
 	m.searching = false
 	// These commands require a value; insert the command prefix for the user.
-	if command.name == "/edit" || command.name == "/model" {
+	if command.name == "/edit" {
 		m.ta.SetValue(command.name + " ")
 		m.draftStarted = time.Now()
 		m.ta.CursorEnd()
@@ -957,6 +958,11 @@ func (m *model) finishPick(id string) {
 	if !m.pickingMinion {
 		m.modelID = id
 		m.cfg.Log.Log("model_set", id)
+		if m.pickingMainOnly {
+			m.picking, m.pickingMainOnly = false, false
+			m.refresh()
+			return
+		}
 		m.pickingMinion = true
 		m.cursor = m.firstSelectable()
 		return
@@ -1205,13 +1211,8 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 	case "/model":
 		switch {
 		case arg == "":
-			var ids []string
-			for _, mo := range m.models {
-				if mo.Selectable {
-					ids = append(ids, mo.ID)
-				}
-			}
-			m.note("current: " + m.modelID + "\nminion: " + m.minionModelID + "\navailable: " + strings.Join(ids, ", "))
+			m.picking, m.pickingMinion, m.pickingMainOnly = true, false, true
+			m.cursor = m.firstSelectable()
 		case !slices.ContainsFunc(m.models, func(mo chat.Model) bool { return mo.ID == arg && mo.Selectable }):
 			m.note(errStyle.Render("unknown model " + arg + "; see /model"))
 		default:

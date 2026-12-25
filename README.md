@@ -61,8 +61,8 @@ temporary mitmproxy configuration directory and a fresh CA, so clients that
 trust your usual mitmproxy CA will not automatically trust this instance.
 
 On startup, choose a main model and a minion model from the ones served by
-`/chat/completions` or `/responses`. `/model` lists both choices and can switch
-the main model later.
+`/chat/completions` or `/responses`. `/model` opens the interactive picker for
+the main model; passing an ID switches directly.
 
 The conversation is shown with numbered rows. Each new row shows a local
 completion time and an elapsed duration. For prompts, that is the time spent in
