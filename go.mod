@@ -9,6 +9,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/oapi-codegen/runtime v1.10.0
+	go.yaml.in/yaml/v3 v3.0.5
 )
 
 require (

@@ -14,6 +14,7 @@ import (
 	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/copilot"
 	"github.com/krilor/kikka/internal/session"
+	"github.com/krilor/kikka/internal/skills"
 	"github.com/krilor/kikka/internal/tools"
 	"github.com/krilor/kikka/internal/toolsummary"
 	"github.com/krilor/kikka/internal/tui"
@@ -35,6 +36,7 @@ func run() (err error) {
 	resume := flag.String("resume", "", "resume a saved session by ID")
 	noSandbox := flag.Bool("no-sandbox", false, "omit the sandbox developer message (does not change sandboxing)")
 	summaryModel := flag.String("summary-model", "", "enable tool call summaries using the specified local llama model")
+	noProjectSkills := flag.Bool("no-project-skills", false, "skip discovering skills in the working directory")
 	flag.Parse()
 
 	agents, err := loadAgents(".")
@@ -62,6 +64,16 @@ func run() (err error) {
 		}
 	}()
 
+	home, _ := os.UserHomeDir()
+	project := "."
+	if *noProjectSkills {
+		project = ""
+	}
+	catalog, diagnostics := skills.Discover(project, home)
+	for _, diagnostic := range diagnostics {
+		log.Log("skill_discovery_warning", diagnostic.Error())
+	}
+
 	summaryCtx, cancelSummaries := context.WithCancel(context.Background())
 	defer cancelSummaries()
 	final, err := tea.NewProgram(tui.New(tui.Config{
@@ -72,6 +84,7 @@ func run() (err error) {
 		MinionModel:     *minionModel,
 		System:          *system,
 		Agents:          agents,
+		Skills:          catalog,
 		Resume:          saved,
 		BashEnvironment: tools.DiscoverBashEnvironment(context.Background()),
 		NoSandbox:       *noSandbox,
@@ -84,7 +97,7 @@ func run() (err error) {
 				return fmt.Errorf("save session: %w", saveErr)
 			}
 			fmt.Println("Resume this session with:")
-			fmt.Println("  " + resumeCommand(os.Args[0], os.Getenv("KIKKA_LAUNCHER"), id, *noSandbox, *summaryModel))
+			fmt.Println("  " + resumeCommand(os.Args[0], os.Getenv("KIKKA_LAUNCHER"), id, *noSandbox, *summaryModel, *noProjectSkills))
 			return nil
 		}
 	}
@@ -106,13 +119,16 @@ func loadAgents(dir string) (string, error) {
 	return text, nil
 }
 
-func resumeCommand(executable, launcher, id string, noSandbox bool, summaryModel string) string {
+func resumeCommand(executable, launcher, id string, noSandbox bool, summaryModel string, noProjectSkills bool) string {
 	args := " --resume " + id
 	if noSandbox {
 		args += " --no-sandbox"
 	}
 	if summaryModel != "" {
 		args += " --summary-model=" + shellQuote(summaryModel)
+	}
+	if noProjectSkills {
+		args += " --no-project-skills"
 	}
 	if launcher == "just" {
 		return "just run" + args

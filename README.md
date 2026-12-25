@@ -141,13 +141,56 @@ JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
 `~/.local/state/kikka/logs`), see `-log-dir`. Every entry has a UTC timestamp;
 completed operations also record `duration_ms`. Use `/log` to see the path.
 
+## Agent Skills
+
+Kikka discovers local [Agent Skills](https://agentskills.io/specification) at
+startup. Put each skill in its own directory with a `SKILL.md` containing YAML
+frontmatter with `name` and `description`, followed by Markdown instructions.
+Kikka scans immediate subdirectories of these locations, in priority order:
+
+1. `./.kikka/skills/`
+2. `./.agents/skills/`
+3. `~/.kikka/skills/`
+4. `~/.agents/skills/`
+
+For example, `./.agents/skills/code-review/SKILL.md` could contain:
+
+```markdown
+---
+name: code-review
+description: Review a patch for regressions and missing tests.
+---
+Inspect the diff and report findings with file and line references.
+```
+
+The first valid skill with a given name wins. Invalid files are skipped, and
+name collisions and nonstandard metadata are recorded in `/log` as
+`skill_discovery_warning` events. Restart Kikka to refresh the catalog.
+
+When skills are available, Kikka shows a checklist before model selection.
+Every skill starts checked, even when resuming. Use ↑/↓ to move, Space to
+uncheck or recheck a skill, and Enter to confirm. Use `/skills` to review your
+selection later. Skills with `disable-model-invocation: true` are excluded
+from the checklist and catalog.
+
+The main agent and minions see only the names, descriptions, and absolute
+paths of checked skills. They read `SKILL.md` through `bash` when a skill is
+relevant and load supporting files only as needed. Unchecking a skill does
+not block filesystem access or remove instructions from existing history.
+
+Install and use only skills you trust: they can instruct the model to run
+commands. Use `--no-project-skills` to omit the working directory's skills
+from discovery. This does not block `bash` from reading project files, disable
+`.AGENTS.md`, or remove skill instructions already in a resumed conversation.
+The sandbox mounts the two home skill directories read-only if present.
+
 ## Minions
 
 Minions are sub-agents that run on the model you select for delegated work.
 They start with a task prompt, not the parent transcript. They share the
-parent's system instructions, sandbox notice, `.AGENTS.md`, working directory,
-and `bash` tool, but cannot delegate in turn. Concurrent minions can change the
-same files, so avoid assigning overlapping edits.
+parent's system instructions, sandbox notice, `.AGENTS.md`, skill catalog,
+working directory, and `bash` tool, but cannot delegate in turn. Concurrent
+minions can change the same files, so avoid assigning overlapping edits.
 
 The `minion` tool takes a `prompt` and a `mode`:
 

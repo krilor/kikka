@@ -21,6 +21,7 @@ import (
 	"github.com/krilor/kikka/internal/chat"
 	"github.com/krilor/kikka/internal/minion"
 	"github.com/krilor/kikka/internal/session"
+	"github.com/krilor/kikka/internal/skills"
 	"github.com/krilor/kikka/internal/tools"
 	"github.com/krilor/kikka/prompts"
 )
@@ -28,6 +29,7 @@ import (
 const helpText = `commands:
   /system [text]  show-and-edit the system message, or set it directly
   /tools          show tools available in this harness
+  /skills         show which skills are enabled
   /edit N         edit message N (the number in brackets)
   /undo           remove the last message
   /retry          ask the model again (or run pending tool calls)
@@ -53,6 +55,7 @@ type Config struct {
 	MinionModel     string
 	System          string
 	Agents          string // Raw startup contents of .AGENTS.md.
+	Skills          skills.Catalog
 	Resume          *session.State
 	BashEnvironment string // Startup snapshot of the shell environment.
 	NoSandbox       bool   // Omit the sandbox developer message.
@@ -100,6 +103,7 @@ var slashCommands = []slashCommand{
 	{"/help", "Show command help"},
 	{"/system", "Show or edit the system message"},
 	{"/tools", "Show tools available in this harness"},
+	{"/skills", "Show which skills are enabled"},
 	{"/edit", "Edit a message by its number"},
 	{"/undo", "Remove the last message"},
 	{"/retry", "Ask the model again or run pending tool calls"},
@@ -137,6 +141,8 @@ type model struct {
 
 	edit    editTarget
 	editIdx int
+
+	skillPicker skillPicker
 
 	// The picker requires a main model and then a minion model.
 	picking           bool
@@ -193,6 +199,7 @@ func New(cfg Config) tea.Model {
 		system:        cfg.System,
 		systemTiming:  chat.Timing{At: time.Now()},
 		picking:       true,
+		skillPicker:   newSkillPicker(cfg.Skills.List()),
 		toggled:       make(map[int]bool),
 		ta:            ta,
 		vp:            viewport.New(),
@@ -408,6 +415,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.searching {
 			return m.paletteKey(msg)
+		}
+		if m.skillPicker.active {
+			return m, m.skillPicker.key(msg.String(), m.height)
 		}
 		if m.picking {
 			return m.pick(msg.String())
@@ -995,6 +1005,8 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		m.note(helpText)
 	case "/tools":
 		m.note(formatTools(m.toolDefinitions()))
+	case "/skills":
+		m.listSkills()
 	case "/log":
 		if m.cfg.Log == nil {
 			m.note("logging is disabled")
@@ -1185,6 +1197,9 @@ func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) 
 		section := `<section-agent-md>` + "\n" +
 			strings.TrimSuffix(m.cfg.Agents, "\n") + "\n</section-agent-md>"
 		preamble = append(preamble, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
+	}
+	if catalog := m.skillPicker.prompt(); catalog != "" {
+		preamble = append(preamble, chat.DeveloperMessage("available-skills", "", catalog))
 	}
 	return chat.Request{
 		Model:   modelID,
@@ -1461,6 +1476,11 @@ func (m *model) keyHints() string {
 func (m *model) View() tea.View {
 	if m.searching {
 		v := tea.NewView(m.paletteView())
+		v.AltScreen = true
+		return v
+	}
+	if m.skillPicker.active {
+		v := tea.NewView(m.skillPicker.view(m.width, m.height))
 		v.AltScreen = true
 		return v
 	}

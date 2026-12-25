@@ -154,6 +154,8 @@ bwrap --die-with-parent \
     --dev-bind /dev/null /dev/null \
     --dev-bind /dev/urandom /dev/urandom \
     --dev-bind /dev/zero /dev/zero \
+    --ro-bind-try "$HOME/.kikka/skills" "$HOME/.kikka/skills" \
+    --ro-bind-try "$HOME/.agents/skills" "$HOME/.agents/skills" \
     --ro-bind-try "$HOME/.local" "$HOME/.local" \
     --ro-bind-try "$HOME/go/pkg/mod" "$HOME/go/pkg/mod" \
     --bind-try "$HOME/.cache" "$HOME/.cache" \
