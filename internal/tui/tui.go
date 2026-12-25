@@ -850,6 +850,47 @@ func (m *model) moveCursor(dir int) {
 	}
 }
 
+func modelCostPrice(value string) string {
+	if value == "" || strings.EqualFold(value, "Not applicable") {
+		return "—"
+	}
+	return value
+}
+
+func (m *model) hasModelCosts() bool {
+	return slices.ContainsFunc(m.models, func(mo chat.Model) bool { return mo.Cost != nil })
+}
+
+func (m *model) modelCostWidths() (int, [4]int) {
+	modelWidth := len("Model")
+	labels := [4]string{"Input", "Output", "Cache write", "Cache use"}
+	widths := [4]int{}
+	for i, label := range labels {
+		widths[i] = len(label)
+	}
+	for _, mo := range m.models {
+		modelWidth = max(modelWidth, len(mo.ID))
+		if mo.Cost == nil {
+			continue
+		}
+		values := [4]string{modelCostPrice(mo.Cost.Input), modelCostPrice(mo.Cost.Output), modelCostPrice(mo.Cost.CacheWrite), modelCostPrice(mo.Cost.CacheRead)}
+		for i, value := range values {
+			widths[i] = max(widths[i], len(value))
+		}
+	}
+	return modelWidth, widths
+}
+
+func (m *model) modelCostHeader() string {
+	modelWidth, widths := m.modelCostWidths()
+	var b strings.Builder
+	b.WriteString("  " + fmt.Sprintf("%-*s", modelWidth, "Model"))
+	for i, label := range [4]string{"Input", "Output", "Cache write", "Cache use"} {
+		b.WriteString("  " + fmt.Sprintf("%*s", widths[i], label))
+	}
+	return dim.Render(b.String())
+}
+
 func (m *model) modelRow(i int) string {
 	mo := m.models[i]
 	detail := mo.Note
@@ -859,14 +900,41 @@ func (m *model) modelRow(i int) string {
 			detail += " · " + mo.Note
 		}
 	}
+	var id string
 	switch {
 	case i == m.cursor:
-		return roleStyle[chat.User].Render("> "+mo.ID) + dim.Render("  "+detail)
+		id = "> " + mo.ID
 	case mo.Selectable:
-		return "  " + mo.ID + dim.Render("  "+detail)
+		id = "  " + mo.ID
 	default:
-		return dim.Render("  " + mo.ID + "  " + detail)
+		id = "  " + mo.ID
 	}
+	var b strings.Builder
+	if i == m.cursor {
+		b.WriteString(roleStyle[chat.User].Render(id))
+	} else if !mo.Selectable {
+		b.WriteString(dim.Render(id))
+	} else {
+		b.WriteString(id)
+	}
+	if m.hasModelCosts() {
+		modelWidth, widths := m.modelCostWidths()
+		b.WriteString(strings.Repeat(" ", max(modelWidth+2-len(id), 0)))
+		if mo.Cost != nil {
+			values := [4]string{modelCostPrice(mo.Cost.Input), modelCostPrice(mo.Cost.Output), modelCostPrice(mo.Cost.CacheWrite), modelCostPrice(mo.Cost.CacheRead)}
+			for n, value := range values {
+				b.WriteString("  " + fmt.Sprintf("%*s", widths[n], value))
+			}
+		} else {
+			for _, width := range widths {
+				b.WriteString("  " + fmt.Sprintf("%*s", width, "—"))
+			}
+		}
+	}
+	if detail != "" {
+		b.WriteString(dim.Render("  " + detail))
+	}
+	return b.String()
 }
 
 func (m *model) finishPick(id string) {
@@ -904,6 +972,10 @@ func (m *model) pickerView() string {
 		// Scroll a window of rows around the cursor.
 		rows := max(m.height-5, 5)
 		start := max(min(m.cursor-rows/2, len(m.models)-rows), 0)
+		if m.hasModelCosts() {
+			b.WriteString(dim.Render("Prices per 1M tokens; default tier shown for tiered models") + "\n")
+			b.WriteString(m.modelCostHeader() + "\n")
+		}
 		for i := start; i < min(start+rows, len(m.models)); i++ {
 			b.WriteString(m.modelRow(i) + "\n")
 		}

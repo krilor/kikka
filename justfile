@@ -60,8 +60,11 @@ sandkasse:
 sync:
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p './internal/openapi'
+    mkdir -p './internal/openapi' './internal/copilot'
+
     curl https://raw.githubusercontent.com/openai/openai-openapi/refs/heads/main/openapi.yaml -o "./internal/openapi/openapi.yaml"
+
+    curl https://raw.githubusercontent.com/github/docs/refs/heads/main/data/tables/copilot/models-and-pricing.yml -o "./internal/copilot/models-and-pricing.yml"
 
 gen:
     #!/usr/bin/env bash

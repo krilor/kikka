@@ -258,6 +258,30 @@ func TestModelPickerPreselectsDefaultAndSelects(t *testing.T) {
 	}
 }
 
+func TestModelPickerDisplaysAlignedCosts(t *testing.T) {
+	inputA, outputA, writeA, readA := "$0.000001", "$0.000002", "$0.000003", "$0.0000005"
+	inputB, outputB, writeB, readB := "$0.1", "$0.2", "$0.3", "$0.4"
+	m := New(Config{Provider: &fakeProvider{}, Model: "m"}).(*model)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	m.Update(modelsMsg{models: []chat.Model{
+		{ID: "short", Selectable: true, Cost: &chat.ModelCost{Input: inputA, Output: outputA, CacheWrite: writeA, CacheRead: readA}},
+		{ID: "a-much-longer-model", Selectable: true, Cost: &chat.ModelCost{Input: inputB, Output: outputB, CacheWrite: writeB, CacheRead: readB}},
+	}})
+	view := m.pickerView()
+	for _, label := range []string{"Input", "Output", "Cache write", "Cache use", "Prices per 1M tokens", "$0.000001", "$0.0000005", "$0.1", "$0.4"} {
+		if !strings.Contains(view, label) {
+			t.Errorf("picker missing %q in %q", label, view)
+		}
+	}
+	rowA, rowB := ansi.Strip(m.modelRow(0)), ansi.Strip(m.modelRow(1))
+	if strings.Index(rowA, "$0.000001")+len("$0.000001") != strings.Index(rowB, "$0.1")+len("$0.1") {
+		t.Errorf("input cost column is not aligned:\n%s\n%s", rowA, rowB)
+	}
+	if strings.Index(rowA, "$0.0000005")+len("$0.0000005") != strings.Index(rowB, "$0.4")+len("$0.4") {
+		t.Errorf("cache use column is not aligned:\n%s\n%s", rowA, rowB)
+	}
+}
+
 func TestModelCommandRejectsUnlistedModel(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "")
 	typeAndEnter(t, m, "/model not-served")

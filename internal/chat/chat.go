@@ -264,8 +264,17 @@ func (r Response) AppendOutput(input []Item, timing Timing) []Item {
 	return input
 }
 
+// ModelCost contains catalog prices per 1 million tokens.
+type ModelCost struct {
+	Input      string
+	Output     string
+	CacheWrite string
+	CacheRead  string
+}
+
 type Model struct {
-	ID string
+	ID   string
+	Cost *ModelCost
 	// Endpoints are the API endpoints the provider says serve the model.
 	Endpoints []string
 	// Selectable reports whether the harness can talk to the model.

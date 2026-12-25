@@ -21,7 +21,7 @@ import (
 const (
 	baseURL = "https://api.githubcopilot.com"
 
-	// Mirrors the headers pi sends; the API rejects requests without them.
+	// Completion requests require these client-identification headers.
 	userAgent     = "GitHubCopilotChat/0.35.0"
 	editorVersion = "vscode/1.107.0"
 	pluginVersion = "copilot-chat/0.35.0"
@@ -52,13 +52,20 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) (int,
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Editor-Version", editorVersion)
-	req.Header.Set("Editor-Plugin-Version", pluginVersion)
-	req.Header.Set("Copilot-Integration-Id", integrationID)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	// The models endpoint does not accept the Copilot client headers. Keep the
+	// inference headers on completion requests only.
+	if path == "/models" {
+		// Suppress net/http's implicit default User-Agent as well.
+		req.Header["User-Agent"] = []string{""}
+	} else {
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Editor-Version", editorVersion)
+		req.Header.Set("Editor-Plugin-Version", pluginVersion)
+		req.Header.Set("Copilot-Integration-Id", integrationID)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -119,7 +126,11 @@ func (c *Client) Models(ctx context.Context) ([]chat.Model, error) {
 			continue
 		}
 		endpoints[m.ID] = m.Endpoints
-		mo := chat.Model{ID: m.ID, Endpoints: m.Endpoints}
+		cost, err := pricesForModel(m.ID)
+		if err != nil {
+			return nil, err
+		}
+		mo := chat.Model{ID: m.ID, Endpoints: m.Endpoints, Cost: cost}
 		switch t := m.Capabilities.Supports.ToolCalls; {
 		case m.Capabilities.Type != "chat":
 			mo.Note = m.Capabilities.Type + " model"

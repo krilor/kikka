@@ -92,6 +92,11 @@ func TestCompleteReportsAPIError(t *testing.T) {
 
 func TestModelsMarksOnlyServedChatModelsSelectable(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		for _, key := range []string{"Accept", "User-Agent", "Editor-Version", "Editor-Plugin-Version", "Copilot-Integration-Id", "Content-Type"} {
+			if value := r.Header.Get(key); value != "" {
+				t.Errorf("models request sent %s: %q", key, value)
+			}
+		}
 		writeTestResponse(t, w, `{"data":[
 			{"id":"a","capabilities":{"type":"chat"},"supported_endpoints":["/chat/completions"]},
 			{"id":"legacy","capabilities":{"type":"chat"},"policy":{"state":"enabled"}},
@@ -121,6 +126,26 @@ func TestModelsMarksOnlyServedChatModelsSelectable(t *testing.T) {
 	}
 	if len(models[0].Endpoints) != 1 || models[0].Endpoints[0] != "/chat/completions" {
 		t.Errorf("endpoints = %v", models[0].Endpoints)
+	}
+	if models[0].Cost != nil {
+		t.Errorf("unexpected cost for unpriced model: %+v", models[0].Cost)
+	}
+}
+
+func TestModelsUsesEmbeddedPricingCatalog(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeTestResponse(t, w, `{"data":[{"id":"gpt-6-luna","capabilities":{"type":"chat"},"supported_endpoints":["/chat/completions"],"cost":{"input":999}}]}`)
+	})
+	models, err := c.Models(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].Cost == nil {
+		t.Fatalf("expected price from embedded catalog, models=%+v", models)
+	}
+	cost := models[0].Cost
+	if cost.Input != "$0.10" || cost.CacheRead != "$0.01" || cost.Output != "$0.50" || cost.CacheWrite != "$0.125" {
+		t.Errorf("unexpected catalog costs: %+v", cost)
 	}
 }
 
