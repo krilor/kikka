@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -78,9 +79,7 @@ func (i Item) MarshalJSON() ([]byte, error) {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return nil, err
 	}
-	for key, value := range i.extra {
-		all[key] = value
-	}
+	maps.Copy(all, i.extra)
 	return json.Marshal(all)
 }
 
@@ -335,7 +334,7 @@ func BashToolDef() ToolDef {
 	return ToolDef{
 		Type:        "function",
 		Name:        BashTool,
-		Description: "Run a bash command in a fresh shell in the working directory. Returns combined output and exit status; output and runtime are capped. Use uv for Python scripts when available.",
+		Description: "Run a bash command in a fresh shell in the working directory. Returns combined output and exit status; output and runtime are capped. Use uv for Python scripts when available.\nEdit calls also return a diagnostics section.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

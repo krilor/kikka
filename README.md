@@ -111,6 +111,22 @@ up a small set of commands on `PATH`, probing their versions when possible.
 This non-exhaustive snapshot is included in the bash tool description sent to
 the model and shown by `/tools`. Only launch Kikka with a trusted `PATH`.
 
+Bash calls with `intent: edit` also return a `<diagnostics>` section. If
+`gopls` is on `PATH` and Kikka finds a `go.mod` in or below the working
+directory at startup, it starts a local gopls session on a private Unix socket.
+Kikka uses Git status to open existing unstaged and untracked Go files at
+startup, then compares their contents before and after each edit. It waits up to
+five seconds after the command for fresh feedback on changed Go documents,
+without replacing the command's output or exit status. Main-agent and minion
+edits share the session and run one at a time while diagnostics are enabled.
+Other bash intents do not request diagnostics. Use `/lsp` to see the
+connection status and the documents Kikka is tracking, including their
+versions, hash prefixes, and last diagnostic reports. The command displays
+the last known state without rescanning Git.
+Use `/diagnostics` to preview findings for the current versions of tracked
+files. Press `y` to send the preview to the model, or `n`, `Esc`, or Enter
+to keep it local.
+
 Esc cancels a running request or command. Type `/help` for commands
 to edit the system message (`/system`), edit message text (`/edit N`), `/undo`
 and `/retry`. The built-in prompts are Markdown files with front matter in

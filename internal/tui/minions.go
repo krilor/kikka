@@ -50,13 +50,13 @@ func (m *model) startMinion(call chat.FunctionCall) tea.Cmd {
 		items: []chat.Item{chat.TextMessage(chat.User, task.Prompt)}, changed: make(chan struct{}, 1),
 	}
 	m.minions.sessions = slices.Insert(m.minions.sessions, 0, worker)
-	provider, log := m.cfg.Provider, m.cfg.Log
+	provider, log, executor := m.cfg.Provider, m.cfg.Log, m.cfg.BashExecutor
 	log.Log("minion_start", map[string]any{"minion_id": id, "call_id": call.CallID, "mode": task.Mode, "model": req.Model})
 	run := func() tea.Msg {
 		defer cancel()
 		defer close(worker.changed)
 		start := time.Now()
-		output, err := minion.Run(ctx, provider, log, id, req, worker.appendItems)
+		output, err := minion.Run(ctx, provider, log, executor, id, req, worker.appendItems)
 		status := "completed"
 		if err != nil {
 			output = "error: " + err.Error()

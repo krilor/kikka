@@ -13,6 +13,7 @@ import (
 
 	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/copilot"
+	"github.com/krilor/kikka/internal/diagnostics"
 	"github.com/krilor/kikka/internal/session"
 	"github.com/krilor/kikka/internal/skills"
 	"github.com/krilor/kikka/internal/tools"
@@ -69,9 +70,22 @@ func run() (err error) {
 	if *noProjectSkills {
 		project = ""
 	}
-	catalog, diagnostics := skills.Discover(project, home)
-	for _, diagnostic := range diagnostics {
+	catalog, skillWarnings := skills.Discover(project, home)
+	for _, diagnostic := range skillWarnings {
 		log.Log("skill_discovery_warning", diagnostic.Error())
+	}
+
+	executor := tools.Executor{}
+	var lspStatus, currentDiagnostics func() string
+	goDiagnostics, startErr := diagnostics.Start(context.Background(), ".")
+	if startErr != nil {
+		log.Log("diagnostics_start_warning", startErr.Error())
+		lspStatus = func() string { return fmt.Sprintf("LSP: gopls startup failed: %v", startErr) }
+	} else if goDiagnostics != nil {
+		defer goDiagnostics.Close()
+		executor.Diagnostics = goDiagnostics
+		lspStatus = goDiagnostics.Status
+		currentDiagnostics = goDiagnostics.Current
 	}
 
 	summaryCtx, cancelSummaries := context.WithCancel(context.Background())
@@ -87,6 +101,9 @@ func run() (err error) {
 		Skills:          catalog,
 		Resume:          saved,
 		BashEnvironment: tools.DiscoverBashEnvironment(context.Background()),
+		BashExecutor:    executor,
+		LSPStatus:       lspStatus,
+		Diagnostics:     currentDiagnostics,
 		NoSandbox:       *noSandbox,
 	})).Run()
 	if m, ok := final.(interface{ Session() session.State }); ok {

@@ -126,7 +126,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	got := sp.reqs[1].Input[1:] // Skip the system message.
 	if len(got) != 5 || got[1].Role != chat.User || got[2].Role != chat.Assistant || got[2].Text() != "I will use a tool" ||
 		got[3].Type != chat.FunctionCallItem || got[3].Call() != call ||
-		got[4].Type != chat.FunctionCallOutput || got[4].CallID != "c1" || got[4].Text() != "<stdout>\nhello\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
+		got[4].Type != chat.FunctionCallOutput || got[4].CallID != "c1" || got[4].Text() != "<stdout>\nhello\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>\n<diagnostics>\nGo diagnostics unavailable.\n</diagnostics>" {
 		t.Errorf("second request messages = %+v", got)
 	}
 	if last := m.msgs[len(m.msgs)-1]; last.Text() != "done" || m.busy {
@@ -189,7 +189,7 @@ func TestRetryRunsPendingToolCalls(t *testing.T) {
 		t.Fatalf("a message must not be appended after unanswered tool calls: %+v", m.msgs)
 	}
 	typeAndEnter(t, m, "/retry")
-	if len(sp.reqs) != 1 || sp.reqs[0].Input[3].Text() != "<stdout>\nagain\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
+	if len(sp.reqs) != 1 || sp.reqs[0].Input[3].Text() != "<stdout>\nagain\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>\n<diagnostics>\nGo diagnostics unavailable.\n</diagnostics>" {
 		t.Errorf("requests = %+v", sp.reqs)
 	}
 }
@@ -906,5 +906,28 @@ func TestToolSummaryIsAsynchronousAndDisplayOnly(t *testing.T) {
 	restored := New(Config{Resume: &state, SummarizeTool: m.cfg.SummarizeTool}).(*model)
 	if restored.msgs[0].Summary != title || restored.summarizeTools(restored.msgs) != nil {
 		t.Fatal("expected the saved summary to be restored without another request")
+	}
+}
+
+func TestLSPCommandShowsLocalStatus(t *testing.T) {
+	fp := &fakeProvider{}
+	m := newPicked(fp, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+
+	typeAndEnter(t, m, "/lsp")
+	if got := m.vp.GetContent(); !strings.Contains(got, "gopls not running") {
+		t.Fatalf("expected unavailable status, got %q", got)
+	}
+	m.cfg.LSPStatus = func() string { return "LSP: gopls connected\nTracked documents: 1\nmain.go (v1)" }
+	typeAndEnter(t, m, "/lsp")
+	if got := m.vp.GetContent(); !strings.Contains(got, "gopls connected") || !strings.Contains(got, "main.go (v1)") {
+		t.Fatalf("expected live status, got %q", got)
+	}
+	if len(fp.reqs) != 0 || len(m.msgs) != 0 {
+		t.Fatal("/lsp should not send or append a chat message")
+	}
+	m.searchQuery = "lsp"
+	if got := m.paletteView(); !strings.Contains(got, "/lsp") {
+		t.Errorf("/lsp missing from command palette: %q", got)
 	}
 }

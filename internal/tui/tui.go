@@ -29,6 +29,8 @@ import (
 const helpText = `commands:
   /system [text]  show-and-edit the system message, or set it directly
   /tools          show tools available in this harness
+  /lsp            show language server and tracked documents
+  /diagnostics    show current diagnostics and offer to send them
   /skills         show which skills are enabled
   /edit N         edit message N (the number in brackets)
   /undo           remove the last message
@@ -58,7 +60,10 @@ type Config struct {
 	Skills          skills.Catalog
 	Resume          *session.State
 	BashEnvironment string // Startup snapshot of the shell environment.
-	NoSandbox       bool   // Omit the sandbox developer message.
+	BashExecutor    tools.Executor
+	LSPStatus       func() string // Optional, local diagnostics status.
+	Diagnostics     func() string // Optional, current findings for tracked files.
+	NoSandbox       bool          // Omit the sandbox developer message.
 }
 
 type editTarget int
@@ -103,6 +108,8 @@ var slashCommands = []slashCommand{
 	{"/help", "Show command help"},
 	{"/system", "Show or edit the system message"},
 	{"/tools", "Show tools available in this harness"},
+	{"/lsp", "Show language server and tracked documents"},
+	{"/diagnostics", "Show diagnostics and offer to send them"},
 	{"/skills", "Show which skills are enabled"},
 	{"/edit", "Edit a message by its number"},
 	{"/undo", "Remove the last message"},
@@ -133,6 +140,8 @@ type model struct {
 	searching    bool
 	searchQuery  string
 	searchCursor int
+
+	diagnosticsToSend string // Frozen preview awaiting explicit confirmation.
 
 	selected     int          // One-based row selection; zero focuses the composer.
 	toggled      map[int]bool // Rows whose expansion differs from the default.
@@ -407,6 +416,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.receiveToolResult(msg)
 
 	case tea.KeyPressMsg:
+		if m.diagnosticsToSend != "" {
+			return m, m.diagnosticsKey(msg.String())
+		}
 		if m.sidebar.focused {
 			return m, m.sidebarKey(msg.String())
 		}
@@ -477,7 +489,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.sidebar.focused || m.minionPane.active != nil {
+	if m.sidebar.focused || m.minionPane.active != nil || m.diagnosticsToSend != "" {
 		return m, nil
 	}
 	var cmd tea.Cmd
@@ -778,22 +790,30 @@ func (m *model) chooseSlashCommand(command slashCommand) tea.Cmd {
 
 func (m *model) paletteView() string {
 	var b strings.Builder
-	b.WriteString(bold.Render("Slash commands") + "\n")
-	b.WriteString(dim.Render("Type to fuzzy-search · ↑/↓ select · enter run · esc cancel") + "\n\n")
-	b.WriteString("Search: " + m.searchQuery + "▏\n\n")
+	b.WriteString(bold.Render("Slash commands"))
+	b.WriteByte('\n')
+	b.WriteString(dim.Render("Type to fuzzy-search · ↑/↓ select · enter run · esc cancel"))
+	b.WriteString("\n\n")
+	b.WriteString("Search: ")
+	b.WriteString(m.searchQuery)
+	b.WriteString("▏\n\n")
 	matches := m.matchingSlashCommands()
 	if len(matches) == 0 {
-		b.WriteString(dim.Render("No matching commands") + "\n")
+		b.WriteString(dim.Render("No matching commands"))
+		b.WriteByte('\n')
 	} else {
 		rows := max(m.height-7, 1)
 		start := max(min(m.searchCursor-rows/2, len(matches)-rows), 0)
 		for i := start; i < min(start+rows, len(matches)); i++ {
-			line := matches[i].name + dim.Render("  "+matches[i].description)
+			command := matches[i]
 			if i == m.searchCursor {
-				b.WriteString(roleStyle[chat.User].Render("> "+matches[i].name) + dim.Render("  "+matches[i].description) + "\n")
+				b.WriteString(roleStyle[chat.User].Render("> " + command.name))
 			} else {
-				b.WriteString("  " + line + "\n")
+				b.WriteString("  ")
+				b.WriteString(command.name)
 			}
+			b.WriteString(dim.Render("  " + command.description))
+			b.WriteByte('\n')
 		}
 	}
 	return b.String()
@@ -884,9 +904,9 @@ func (m *model) modelCostWidths() (int, [4]int) {
 func (m *model) modelCostHeader() string {
 	modelWidth, widths := m.modelCostWidths()
 	var b strings.Builder
-	b.WriteString("  " + fmt.Sprintf("%-*s", modelWidth, "Model"))
+	fmt.Fprintf(&b, "  %-*s", modelWidth, "Model")
 	for i, label := range [4]string{"Input", "Output", "Cache write", "Cache use"} {
-		b.WriteString("  " + fmt.Sprintf("%*s", widths[i], label))
+		fmt.Fprintf(&b, "  %*s", widths[i], label)
 	}
 	return dim.Render(b.String())
 }
@@ -922,7 +942,8 @@ func (m *model) modelRow(i int) string {
 		ranges := m.modelCostRanges()
 		b.WriteString(strings.Repeat(" ", max(modelWidth+2-len(id), 0)))
 		for n, value := range modelCostValues(mo.Cost) {
-			b.WriteString("  " + renderModelCostCell(value, widths[n], ranges[n], mo.Selectable))
+			b.WriteString("  ")
+			b.WriteString(renderModelCostCell(value, widths[n], ranges[n], mo.Selectable))
 		}
 	}
 	if detail != "" {
@@ -953,28 +974,39 @@ func (m *model) pickerView() string {
 	if m.pickingAfterClear {
 		title = "New session · " + title
 	}
-	b.WriteString(bold.Render(title) + dim.Render(" (only models served by /chat/completions or /responses can be selected)") + "\n\n")
+	b.WriteString(bold.Render(title))
+	b.WriteString(dim.Render(" (only models served by /chat/completions or /responses can be selected)"))
+	b.WriteString("\n\n")
 	switch {
 	case !m.modelsDone:
-		b.WriteString(dim.Render("loading models…") + "\n")
+		b.WriteString(dim.Render("loading models…"))
+		b.WriteByte('\n')
 	case m.modelsErr != nil:
-		b.WriteString(errStyle.Render("could not list models: "+m.modelsErr.Error()) + "\n\n")
-		b.WriteString("enter uses " + m.modelPreference() + " without checking it\n")
+		b.WriteString(errStyle.Render("could not list models: " + m.modelsErr.Error()))
+		b.WriteString("\n\n")
+		b.WriteString("enter uses ")
+		b.WriteString(m.modelPreference())
+		b.WriteString(" without checking it\n")
 	case !slices.ContainsFunc(m.models, func(mo chat.Model) bool { return mo.Selectable }):
-		b.WriteString(errStyle.Render("no models available through /chat/completions or /responses") + "\n")
+		b.WriteString(errStyle.Render("no models available through /chat/completions or /responses"))
+		b.WriteByte('\n')
 	default:
 		// Scroll a window of rows around the cursor.
 		rows := max(m.height-5, 5)
 		start := max(min(m.cursor-rows/2, len(m.models)-rows), 0)
 		if m.hasModelCosts() {
-			b.WriteString(dim.Render("Prices per 1M tokens; default tier shown for tiered models") + "\n")
-			b.WriteString(m.modelCostHeader() + "\n")
+			b.WriteString(dim.Render("Prices per 1M tokens; default tier shown for tiered models"))
+			b.WriteByte('\n')
+			b.WriteString(m.modelCostHeader())
+			b.WriteByte('\n')
 		}
 		for i := start; i < min(start+rows, len(m.models)); i++ {
-			b.WriteString(m.modelRow(i) + "\n")
+			b.WriteString(m.modelRow(i))
+			b.WriteByte('\n')
 		}
 	}
-	b.WriteString("\n" + dim.Render("↑/↓ move · enter select · esc quit"))
+	b.WriteByte('\n')
+	b.WriteString(dim.Render("↑/↓ move · enter select · esc quit"))
 	return b.String()
 }
 
@@ -1040,22 +1072,26 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
-		if len(chat.Pending(m.msgs)) > 0 {
-			m.note(errStyle.Render("tool calls are pending: /retry runs them, /undo drops them"))
-			m.refresh()
-			return m, nil
-		}
-		item := chat.TextMessage(chat.User, text)
-		item.Timing = finished(m.draftStarted)
-		m.msgs = append(m.msgs, item)
-		m.logTimed(item.Timing, "user_message", text)
-		m.resetComposer()
-		m.refresh()
-		return m, m.send()
+		return m, m.sendUserMessage(text)
 	}
 	m.resetComposer()
 	m.refresh()
 	return m, nil
+}
+
+func (m *model) sendUserMessage(text string) tea.Cmd {
+	if len(chat.Pending(m.msgs)) > 0 {
+		m.note(errStyle.Render("tool calls are pending: /retry runs them, /undo drops them"))
+		m.refresh()
+		return nil
+	}
+	item := chat.TextMessage(chat.User, text)
+	item.Timing = finished(m.draftStarted)
+	m.msgs = append(m.msgs, item)
+	m.logTimed(item.Timing, "user_message", text)
+	m.resetComposer()
+	m.refresh()
+	return m.send()
 }
 
 func (m *model) command(line string) (tea.Model, tea.Cmd) {
@@ -1071,6 +1107,14 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		m.note(helpText)
 	case "/tools":
 		m.note(formatTools(m.toolDefinitions()))
+	case "/lsp":
+		if m.cfg.LSPStatus == nil {
+			m.note("LSP: gopls not running (requires gopls on PATH and a go.mod at startup)")
+		} else {
+			m.note(m.cfg.LSPStatus())
+		}
+	case "/diagnostics":
+		m.previewDiagnostics()
 	case "/skills":
 		m.listSkills()
 	case "/log":
@@ -1228,9 +1272,10 @@ func (m *model) advance() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.busy, m.cancel, m.activity = true, cancel, "running "+tc.Name
 	m.waitStarted = time.Now()
+	executor := m.cfg.BashExecutor
 	return tea.Batch(func() tea.Msg {
 		start := time.Now()
-		output := tools.Execute(ctx, tc)
+		output := executor.Execute(ctx, tc)
 		return toolResultMsg{callID: tc.CallID, output: output, timing: finished(start)}
 	}, waitTick(m.waitStarted))
 }
@@ -1494,6 +1539,9 @@ func (m *model) renderContent(text string, role chat.Role, wrap lipgloss.Style) 
 }
 
 func (m *model) status() string {
+	if m.diagnosticsToSend != "" {
+		return "Send diagnostics to the model? [y/N]"
+	}
 	switch m.edit {
 	case editSystem:
 		return "editing system message (enter saves, esc cancels)"

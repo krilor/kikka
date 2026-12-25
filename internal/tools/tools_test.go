@@ -69,7 +69,11 @@ func TestExecuteValidatesCall(t *testing.T) {
 		}
 	}
 	for _, intent := range []string{"discovery", "edit", "verification", "review"} {
-		if got := Execute(context.Background(), call(chat.BashTool, `{"command":"echo hi","intent":"`+intent+`"}`)); got != "<stdout>\nhi\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
+		want := "<stdout>\nhi\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>"
+		if intent == "edit" {
+			want += "\n<diagnostics>\nGo diagnostics unavailable.\n</diagnostics>"
+		}
+		if got := Execute(context.Background(), call(chat.BashTool, `{"command":"echo hi","intent":"`+intent+`"}`)); got != want {
 			t.Errorf("Execute with intent %q returned %q", intent, got)
 		}
 	}

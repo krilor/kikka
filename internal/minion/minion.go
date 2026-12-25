@@ -68,7 +68,7 @@ func Definition() chat.ToolDef {
 // expose delegation recursively. req is a fresh, worker-owned request. onItems
 // receives newly appended items and each model response’s usage for display.
 // The observer must not retain or modify the slice.
-func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, id string, req chat.Request, onItems func([]chat.Item, chat.Usage)) (string, error) {
+func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, executor tools.Executor, id string, req chat.Request, onItems func([]chat.Item, chat.Usage)) (string, error) {
 	for range maxRounds {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -113,7 +113,7 @@ func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, id st
 			}
 			log.Log("minion_tool_call", map[string]any{"minion_id": id, "call": call})
 			start := time.Now()
-			output := tools.Execute(ctx, call)
+			output := executor.Execute(ctx, call)
 			at := time.Now()
 			log.LogTimed(at, at.Sub(start), "minion_tool_result", map[string]any{"minion_id": id, "call_id": call.CallID, "output": output})
 			item := chat.ToolResult(call.CallID, output)

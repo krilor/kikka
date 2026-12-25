@@ -22,9 +22,20 @@ const (
 	MaxOutput = 30000
 )
 
+// Executor runs model tool calls. The zero value works without a diagnostics server.
+type Executor struct {
+	Diagnostics interface {
+		AroundEdit(context.Context, func() string) (output, diagnostics string)
+	}
+}
+
 // Execute runs a tool call and returns the text to send back to the model.
 // Failures are reported in the text so the model can react to them.
 func Execute(ctx context.Context, tc chat.FunctionCall) string {
+	return (Executor{}).Execute(ctx, tc)
+}
+
+func (e Executor) Execute(ctx context.Context, tc chat.FunctionCall) string {
 	if tc.Name != chat.BashTool {
 		return fmt.Sprintf("error: unknown tool %q", tc.Name)
 	}
@@ -38,7 +49,17 @@ func Execute(ctx context.Context, tc chat.FunctionCall) string {
 	if err := args.Intent.Validate(); err != nil {
 		return "error: " + err.Error()
 	}
-	return RunBash(ctx, args.Command, Timeout)
+	run := func() string { return RunBash(ctx, args.Command, Timeout) }
+	if args.Intent != chat.Edit {
+		return run()
+	}
+	output, diagnostics := "", "Go diagnostics unavailable."
+	if e.Diagnostics == nil {
+		output = run()
+	} else {
+		output, diagnostics = e.Diagnostics.AroundEdit(ctx, run)
+	}
+	return output + "\n<diagnostics>\n" + diagnostics + "\n</diagnostics>"
 }
 
 // RunBash runs command with bash -c and returns tagged stdout, stderr, and exit status.
