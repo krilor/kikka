@@ -18,7 +18,8 @@ install:
     mkdir -p -- "$HOME/.local/bin" "$addon_dir/allowed_hosts.d"
     install -m 755 sandbox.sh "$HOME/.local/bin/sandkasse"
     install -m 755 proxy.sh "$HOME/.local/bin/proxy"
-    install -m 644 config/mitmproxy/{deny,gh_token}.py "$addon_dir"
+    install -m 644 config/mitmproxy/{deny,credentials}.py "$addon_dir"
+    rm -f "$addon_dir/gh_token.py"
     install -m 644 config/mitmproxy/allowed_hosts.d/defaults "$addon_dir/allowed_hosts.d/defaults"
     go build -o "$HOME/.local/bin/kikka" ./cmd/kikka
 

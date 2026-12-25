@@ -55,10 +55,9 @@ checkout instead. Use one exact hostname per line; blank lines and lines
 starting with `#` are ignored. Restart the proxy to pick up changes.
 Reinstalling updates only the `defaults` file in the installed allowlist.
 
-Run `proxy --no-scripts` (or `just proxy --no-scripts`) to start without any
-scripts, including host filtering and Copilot authentication. This uses a
-temporary mitmproxy configuration directory and a fresh CA, so clients that
-trust your usual mitmproxy CA will not automatically trust this instance.
+Use `proxy --no-credentials` to skip Copilot token injection, or
+`proxy --no-deny` to disable the host allowlist. Pass both flags to skip both
+add-ons. The same flags work with `just proxy`.
 
 On startup, choose a main model and a minion model from the ones served by
 `/chat/completions` or `/responses`. `/model` opens the interactive picker for
