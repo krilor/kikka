@@ -873,7 +873,7 @@ func (m *model) modelCostWidths() (int, [4]int) {
 		if mo.Cost == nil {
 			continue
 		}
-		values := [4]string{modelCostPrice(mo.Cost.Input), modelCostPrice(mo.Cost.Output), modelCostPrice(mo.Cost.CacheWrite), modelCostPrice(mo.Cost.CacheRead)}
+		values := modelCostValues(mo.Cost)
 		for i, value := range values {
 			widths[i] = max(widths[i], len(value))
 		}
@@ -919,16 +919,10 @@ func (m *model) modelRow(i int) string {
 	}
 	if m.hasModelCosts() {
 		modelWidth, widths := m.modelCostWidths()
+		ranges := m.modelCostRanges()
 		b.WriteString(strings.Repeat(" ", max(modelWidth+2-len(id), 0)))
-		if mo.Cost != nil {
-			values := [4]string{modelCostPrice(mo.Cost.Input), modelCostPrice(mo.Cost.Output), modelCostPrice(mo.Cost.CacheWrite), modelCostPrice(mo.Cost.CacheRead)}
-			for n, value := range values {
-				b.WriteString("  " + fmt.Sprintf("%*s", widths[n], value))
-			}
-		} else {
-			for _, width := range widths {
-				b.WriteString("  " + fmt.Sprintf("%*s", width, "—"))
-			}
+		for n, value := range modelCostValues(mo.Cost) {
+			b.WriteString("  " + renderModelCostCell(value, widths[n], ranges[n], mo.Selectable))
 		}
 	}
 	if detail != "" {
