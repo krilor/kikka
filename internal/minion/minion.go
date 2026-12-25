@@ -49,7 +49,9 @@ func Definition() chat.ToolDef {
 		Type: "function", Name: Tool,
 		Description: "Delegate a self-contained task to a sub-agent with bash access in the same working directory. " +
 			"It sees only your prompt and the shared instructions, not this conversation. Coordinate concurrent work to avoid conflicting edits. " +
-			"Blocking returns the result directly. Eager starts in the background and reports on the next parent request after it finishes. " +
+			"Do not perform delegated work yourself while a minion is working on it; continue only with independent work or wait for the result. " +
+			"Blocking returns the result directly. To run multiple blocking minions in parallel, return all their tool calls in a single turn. " +
+			"Eager starts in the background and reports on the next parent request after it finishes. " +
 			"Lazy also starts in the background, but waits for all background minions before ending the parent turn.",
 		Parameters: json.RawMessage(`{
   "type": "object",
