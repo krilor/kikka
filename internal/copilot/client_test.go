@@ -92,7 +92,10 @@ func TestCompleteReportsAPIError(t *testing.T) {
 
 func TestModelsMarksOnlyServedChatModelsSelectable(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		for _, key := range []string{"Accept", "User-Agent", "Editor-Version", "Editor-Plugin-Version", "Copilot-Integration-Id", "Content-Type"} {
+		if got := r.Header.Get("Copilot-Integration-Id"); got != integrationID {
+			t.Errorf("models request Copilot-Integration-Id = %q; want %q", got, integrationID)
+		}
+		for _, key := range []string{"Accept", "User-Agent", "Editor-Version", "Editor-Plugin-Version", "Content-Type"} {
 			if value := r.Header.Get(key); value != "" {
 				t.Errorf("models request sent %s: %q", key, value)
 			}
@@ -100,6 +103,7 @@ func TestModelsMarksOnlyServedChatModelsSelectable(t *testing.T) {
 		writeTestResponse(t, w, `{"data":[
 			{"id":"a","capabilities":{"type":"chat"},"supported_endpoints":["/chat/completions"]},
 			{"id":"legacy","capabilities":{"type":"chat"},"policy":{"state":"enabled"}},
+			{"id":"gemini-2.5-pro","capabilities":{"type":"chat"}},
 			{"id":"resp-only","capabilities":{"type":"chat"},"supported_endpoints":["/responses","ws:/responses"]},
 			{"id":"messages-only","capabilities":{"type":"chat"},"supported_endpoints":["/v1/messages"]},
 			{"id":"img","capabilities":{"type":"image"},"supported_endpoints":["/v1/images/generations"]},
@@ -112,7 +116,12 @@ func TestModelsMarksOnlyServedChatModelsSelectable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(models) != 5 {
-		t.Fatalf("models with endpoints should be listed, got %+v", models)
+		t.Fatalf("only models with endpoints should be listed, got %+v", models)
+	}
+	for _, m := range models {
+		if m.ID == "gemini-2.5-pro" {
+			t.Fatal("Gemini without advertised endpoints should not be listed")
+		}
 	}
 	selectable := map[string]bool{}
 	for _, m := range models {

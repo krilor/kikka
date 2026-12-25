@@ -52,11 +52,13 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) (int,
 	if err != nil {
 		return 0, nil, err
 	}
-	// The models endpoint does not accept the Copilot client headers. Keep the
-	// inference headers on completion requests only.
+	// The models endpoint accepts the integration id, but not the inference
+	// headers used for completion requests.
 	if path == "/models" {
-		// Suppress net/http's implicit default User-Agent as well.
+		// The models endpoint needs the integration id, but not the other
+		// inference headers. Suppress net/http's implicit default User-Agent.
 		req.Header["User-Agent"] = []string{""}
+		req.Header.Set("Copilot-Integration-Id", integrationID)
 	} else {
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", userAgent)
