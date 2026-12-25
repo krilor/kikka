@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -98,6 +99,7 @@ func run() (err error) {
 		MinionModel:     *minionModel,
 		System:          *system,
 		Agents:          agents,
+		PrekConfig:      detectPrekConfig("."),
 		Skills:          catalog,
 		Resume:          saved,
 		BashEnvironment: tools.DiscoverBashEnvironment(context.Background()),
@@ -134,6 +136,19 @@ func loadAgents(dir string) (string, error) {
 		return "", nil
 	}
 	return text, nil
+}
+
+// detectPrekConfig checks whether the working directory can use prek for review.
+func detectPrekConfig(dir string) string {
+	if _, err := exec.LookPath("prek"); err != nil {
+		return ""
+	}
+	for _, name := range []string{".pre-commit-config.yaml", ".pre-commit-config.yml"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() {
+			return name
+		}
+	}
+	return ""
 }
 
 func resumeCommand(executable, launcher, id string, noSandbox bool, summaryModel string, noProjectSkills bool) string {

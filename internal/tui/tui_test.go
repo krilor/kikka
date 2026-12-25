@@ -106,6 +106,25 @@ func TestAgentsInRequestsAndTranscript(t *testing.T) {
 	}
 }
 
+func TestPrekFinalReviewInRequest(t *testing.T) {
+	m := newPicked(&fakeProvider{}, "sys")
+	input := []chat.Item{chat.TextMessage(chat.User, "make a change")}
+	without := m.request(m.modelID, input, nil)
+	m.cfg.PrekConfig = ".pre-commit-config.yaml"
+	with := m.request(m.modelID, input, nil)
+	if len(with.Input) != len(without.Input)+1 {
+		t.Fatalf("got %d input items with prek, want %d", len(with.Input), len(without.Input)+1)
+	}
+	review := with.Input[len(with.Input)-2]
+	if review.Role != chat.Developer || !strings.Contains(review.Text(), "After changing files") ||
+		!strings.Contains(review.Text(), "`prek run --hide-status passed --hide-status skipped` as a final review step") {
+		t.Errorf("unexpected final review message: %+v", review)
+	}
+	if last := with.Input[len(with.Input)-1]; last.Role != chat.User || last.Text() != input[0].Text() {
+		t.Errorf("unexpected last input item: %+v", last)
+	}
+}
+
 func TestBashToolRunsAutomatically(t *testing.T) {
 	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"edit"}`}
 	sp := &scriptedProvider{replies: []chat.Response{

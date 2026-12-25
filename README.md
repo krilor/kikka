@@ -143,6 +143,11 @@ Restart Kikka to pick up edits.
 Only launch Kikka in directories whose `.AGENTS.md` you trust: the model can
 act on those instructions using the automatically executed `bash` tool.
 
+If `prek` is on `PATH` at startup and the working directory contains a
+`.pre-commit-config.yaml` or `.pre-commit-config.yml` file, Kikka adds a developer
+message asking the agent to run `prek run --hide-status passed --hide-status skipped`
+as a final review step after changing files.
+
 On exit, Kikka saves the conversation, its timings and tool summaries, the
 selected models, system message, and any unsent message in the composer. Older
 rows without recorded timings are shown without them. It prints a command such

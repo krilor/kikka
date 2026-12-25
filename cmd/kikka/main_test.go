@@ -52,3 +52,41 @@ func TestResumeCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectPrekConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, want   string
+		installed, directory bool
+	}{
+		{name: "no prek", config: ".pre-commit-config.yaml"},
+		{name: "no config", installed: true},
+		{name: "config is a directory", installed: true, config: ".pre-commit-config.yaml", directory: true},
+		{name: "yaml config", installed: true, config: ".pre-commit-config.yaml", want: ".pre-commit-config.yaml"},
+		{name: "yml config", installed: true, config: ".pre-commit-config.yml", want: ".pre-commit-config.yml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, dir := t.TempDir(), t.TempDir()
+			t.Setenv("PATH", bin)
+			if tc.installed {
+				if err := os.WriteFile(filepath.Join(bin, "prek"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.config != "" {
+				path := filepath.Join(dir, tc.config)
+				var err error
+				if tc.directory {
+					err = os.Mkdir(path, 0700)
+				} else {
+					err = os.WriteFile(path, []byte("repos: []\n"), 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := detectPrekConfig(dir); got != tc.want {
+				t.Errorf("detectPrekConfig() = %q; want %q", got, tc.want)
+			}
+		})
+	}
+}

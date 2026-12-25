@@ -57,6 +57,7 @@ type Config struct {
 	MinionModel     string
 	System          string
 	Agents          string // Raw startup contents of .AGENTS.md.
+	PrekConfig      string // Pre-commit config detected at startup with prek available.
 	Skills          skills.Catalog
 	Resume          *session.State
 	BashEnvironment string // Startup snapshot of the shell environment.
@@ -1308,6 +1309,10 @@ func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) 
 		section := `<section-agent-md>` + "\n" +
 			strings.TrimSuffix(m.cfg.Agents, "\n") + "\n</section-agent-md>"
 		preamble = append(preamble, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
+	}
+	if m.cfg.PrekConfig != "" {
+		preamble = append(preamble, chat.DeveloperMessage("final-review", m.cfg.PrekConfig,
+			"After changing files, run `prek run --hide-status passed --hide-status skipped` as a final review step before responding."))
 	}
 	if catalog := m.skillPicker.prompt(); catalog != "" {
 		preamble = append(preamble, chat.DeveloperMessage("available-skills", "", catalog))
