@@ -18,7 +18,7 @@ sub-agent. Commands run automatically, without approval, so start the harness
 somewhere you are comfortable letting the model work.
 
 Every tool call, including commands run by minions, must declare its `intent`:
-`discovery` to inspect or gather information, `execution` to carry out the task,
+`discovery` to inspect or gather information, `edit` to make changes,
 `verification` to check results, or `review` to examine changes for issues.
 Intent appears in the transcript and does not change permissions or require
 approval. Pending calls saved without an intent must be reissued before they can

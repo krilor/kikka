@@ -10,7 +10,7 @@ type Intent string
 
 const (
 	Discovery    Intent = "discovery"
-	Execution    Intent = "execution"
+	Edit         Intent = "edit"
 	Verification Intent = "verification"
 	Review       Intent = "review"
 )
@@ -18,19 +18,19 @@ const (
 // IntentProperty is the shared JSON Schema property for tool arguments.
 const IntentProperty = `"intent": {
       "type": "string",
-      "enum": ["` + string(Discovery) + `", "` + string(Execution) + `", "` + string(Verification) + `", "` + string(Review) + `"],
-      "description": "The purpose of this call: discovery inspects or gathers information; execution carries out the task; verification checks results; review examines changes for issues."
+      "enum": ["` + string(Discovery) + `", "` + string(Edit) + `", "` + string(Verification) + `", "` + string(Review) + `"],
+      "description": "The purpose of this call: discovery inspects or gathers information; edit makes changes to files; verification checks results; review examines changes for issues."
     }`
 
 // Validate rejects undeclared and unknown intents before a tool runs.
 func (i Intent) Validate() error {
 	switch i {
-	case Discovery, Execution, Verification, Review:
+	case Discovery, Edit, Verification, Review:
 		return nil
 	case "":
-		return fmt.Errorf("missing intent; reissue the call with intent %q, %q, %q, or %q", Discovery, Execution, Verification, Review)
+		return fmt.Errorf("missing intent; reissue the call with intent %q, %q, %q, or %q", Discovery, Edit, Verification, Review)
 	default:
-		return fmt.Errorf("unknown intent %q; reissue the call with intent %q, %q, %q, or %q", i, Discovery, Execution, Verification, Review)
+		return fmt.Errorf("unknown intent %q; reissue the call with intent %q, %q, %q, or %q", i, Discovery, Edit, Verification, Review)
 	}
 }
 

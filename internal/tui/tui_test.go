@@ -107,7 +107,7 @@ func TestAgentsInRequestsAndTranscript(t *testing.T) {
 }
 
 func TestBashToolRunsAutomatically(t *testing.T) {
-	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"execution"}`}
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"edit"}`}
 	sp := &scriptedProvider{replies: []chat.Response{
 		{Output: []chat.Item{chat.TextMessage(chat.Assistant, "I will use a tool"), call.Item()}},
 		{Output: []chat.Item{chat.TextMessage(chat.Assistant, "done")}},
@@ -144,7 +144,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 		t.Errorf("unexpected tool execution timing: %v", m.msgs[3].Timing)
 	}
 	text := strings.Join(strings.Fields(ansi.Strip(m.vp.GetContent())), " ")
-	for _, want := range []string{"[2] assistant ▾", "I will use a tool", "[3] tool call (bash) [execution] [id: c1]", "[4] tool result [id: c1]", "[5] assistant ▾", "done"} {
+	for _, want := range []string{"[2] assistant ▾", "I will use a tool", "[3] tool call (bash) [edit] [id: c1]", "[4] tool result [id: c1]", "[5] assistant ▾", "done"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("transcript missing %q", want)
 		}
@@ -159,7 +159,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 		t.Fatalf("expanding a result should not open its call: %q", text)
 	}
 	press(m, tea.KeySpace, tea.KeyUp, tea.KeySpace)
-	if text := strings.Join(strings.Fields(ansi.Strip(m.vp.GetContent())), " "); !strings.Contains(text, "[3] tool call (bash) [execution] [id: c1] ▾") ||
+	if text := strings.Join(strings.Fields(ansi.Strip(m.vp.GetContent())), " "); !strings.Contains(text, "[3] tool call (bash) [edit] [id: c1] ▾") ||
 		!strings.Contains(text, "echo hello") || !strings.Contains(text, "I will use a tool") ||
 		strings.Contains(text, "<exit_code>0</exit_code>") {
 		t.Fatalf("expanding a call should not open its result: %q", text)
@@ -176,7 +176,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 }
 
 func TestRetryRunsPendingToolCalls(t *testing.T) {
-	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo again","intent":"execution"}`}
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo again","intent":"edit"}`}
 	sp := &scriptedProvider{replies: []chat.Response{{Output: []chat.Item{chat.TextMessage(chat.Assistant, "ok")}}}}
 	m := newPicked(&sp.fakeProvider, "")
 	m.cfg.Provider = sp
@@ -393,7 +393,7 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 				t.Fatal("/tools should not send a model request")
 			}
 			got := m.vp.GetContent()
-			for _, want := range []string{"Tools available in this harness:", "bash (function)", "minion (function)", "Run a bash command", environment, "Parameters:", `"command"`, `"intent"`, `"discovery"`, `"execution"`, `"verification"`, `"review"`} {
+			for _, want := range []string{"Tools available in this harness:", "bash (function)", "minion (function)", "Run a bash command", environment, "Parameters:", `"command"`, `"intent"`, `"discovery"`, `"edit"`, `"verification"`, `"review"`} {
 				if !strings.Contains(got, want) {
 					t.Errorf("/tools output missing %q: %s", want, got)
 				}
@@ -430,7 +430,7 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 				}
 				intent := schema.Properties["intent"]
 				if !slices.Contains(schema.Required, "intent") || intent.Type != "string" ||
-					!slices.Equal(intent.Enum, []string{"discovery", "execution", "verification", "review"}) {
+					!slices.Equal(intent.Enum, []string{"discovery", "edit", "verification", "review"}) {
 					t.Errorf("%s: expected required intent enum; schema = %s", tool.Name, tool.Parameters)
 				}
 			}
@@ -808,7 +808,7 @@ func TestModelWaitCounter(t *testing.T) {
 
 func TestBashWaitCounter(t *testing.T) {
 	m := newPicked(&fakeProvider{}, "system")
-	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"execution"}`}
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"edit"}`}
 	_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{call.Item()}}})
 	batch, ok := cmd().(tea.BatchMsg)
 	if !ok || len(batch) != 2 {
@@ -860,7 +860,7 @@ func TestClearStartsNewSessionAndOpensModelPicker(t *testing.T) {
 
 func TestToolSummaryIsAsynchronousAndDisplayOnly(t *testing.T) {
 	const title = "Prints a greeting."
-	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"execution"}`}
+	call := chat.FunctionCall{CallID: "c1", Name: chat.BashTool, Arguments: `{"command":"echo hello","intent":"edit"}`}
 	fp := &fakeProvider{}
 	m := newPicked(fp, "sys")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})

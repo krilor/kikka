@@ -68,7 +68,7 @@ func TestExecuteValidatesCall(t *testing.T) {
 			t.Errorf("Execute(%s) = %q; want an intent error containing %q", tc.args, got, tc.want)
 		}
 	}
-	for _, intent := range []string{"discovery", "execution", "verification", "review"} {
+	for _, intent := range []string{"discovery", "edit", "verification", "review"} {
 		if got := Execute(context.Background(), call(chat.BashTool, `{"command":"echo hi","intent":"`+intent+`"}`)); got != "<stdout>\nhi\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
 			t.Errorf("Execute with intent %q returned %q", intent, got)
 		}

@@ -24,11 +24,11 @@ func TestSessionSidebarNewestFirstAndSelectionStaysOnSession(t *testing.T) {
 	defer m.cancelMinions()
 	start("first", chat.Discovery)
 	m.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
-	start("second", chat.Execution)
+	start("second", chat.Edit)
 
 	got := ansi.Strip(m.View().Content)
 	root, newer, older := strings.Index(got, "Main session"), strings.Index(got, "├─ minion-2"), strings.Index(got, "> └─ minion-1")
-	if root < 0 || newer <= root || older <= newer || !strings.Contains(got, "running · execution") || !strings.Contains(got, "running · discovery") {
+	if root < 0 || newer <= root || older <= newer || !strings.Contains(got, "running · edit") || !strings.Contains(got, "running · discovery") {
 		t.Fatalf("expected root followed by newest-first children, with the original child selected:\n%s", got)
 	}
 	if !strings.Contains(got, "parent response") || lipgloss.Width(got) != 80 || lipgloss.Height(got) != 30 {
