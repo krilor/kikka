@@ -35,15 +35,16 @@ func TestBlockingMinionSharesSetupButNotHistory(t *testing.T) {
 		t.Fatalf("got %d requests, want parent → worker → worker → parent", len(sp.reqs))
 	}
 	worker := sp.reqs[1]
-	if worker.Model != "m2" || len(worker.Input) != 3 ||
+	if worker.Model != "m2" || len(worker.Input) != 4 ||
 		worker.Input[0].Text() != `<context type="system" from=""/>`+"\n\nsystem" ||
-		worker.Input[1].Role != chat.Developer || !strings.Contains(worker.Input[1].Text(), "project instructions") ||
-		worker.Input[2].Text() != "check the fixture" || len(worker.Tools) != 1 ||
+		worker.Input[1].Role != chat.Developer || !strings.HasPrefix(worker.Input[1].Text(), `<context type="sandbox" from="prompts/sandbox.md"/>`+"\n\n") ||
+		worker.Input[2].Role != chat.Developer || !strings.Contains(worker.Input[2].Text(), "project instructions") ||
+		worker.Input[3].Text() != "check the fixture" || len(worker.Tools) != 1 ||
 		worker.Tools[0].Name != chat.BashTool || !strings.Contains(string(worker.Tools[0].Parameters), `"required": ["command", "intent"]`) ||
 		!strings.Contains(worker.Tools[0].Description, "environment snapshot") {
 		t.Fatalf("wrong minion setup: %+v", worker)
 	}
-	if got := sp.reqs[2].Input[4]; got.CallID != "worker-call" || !strings.Contains(got.Text(), "fixture") {
+	if got := sp.reqs[2].Input[5]; got.CallID != "worker-call" || !strings.Contains(got.Text(), "fixture") {
 		t.Fatalf("minion did not receive bash output: %+v", got)
 	}
 	parent := sp.reqs[3]
@@ -58,7 +59,7 @@ func TestEagerMinionReportsOnNextParentRequest(t *testing.T) {
 	_, cmd := m.Update(completionMsg{resp: chat.Response{Output: []chat.Item{delegate("call", minion.Eager)}}})
 	batch := cmd().(tea.BatchMsg)
 	run(m, batch[1]) // Start acknowledgment and parent continuation, before the worker finishes.
-	if len(fp.reqs) != 1 || m.busy || !strings.Contains(fp.reqs[0].Input[1].Text(), "minion-1 started") {
+	if len(fp.reqs) != 1 || m.busy || !strings.Contains(fp.reqs[0].Input[2].Text(), "minion-1 started") {
 		t.Fatal("parent should be able to finish its turn while the eager minion is still running")
 	}
 	if _, next := m.Update(batch[0]()); next != nil || len(fp.reqs) != 2 {
@@ -137,7 +138,7 @@ func TestInvalidMinionArgumentsReturnToolError(t *testing.T) {
 		if len(fp.reqs) != 1 || m.busy || m.minions.next != 0 {
 			t.Fatalf("%s: an invalid call should return an error to the parent without spawning a worker", tc.args)
 		}
-		got := fp.reqs[0].Input[1]
+		got := fp.reqs[0].Input[2]
 		if got.CallID != "call" || !strings.Contains(got.Text(), tc.want) {
 			t.Errorf("%s: missing tool error containing %q: %+v", tc.args, tc.want, got)
 		}

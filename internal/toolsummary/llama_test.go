@@ -28,6 +28,7 @@ func TestSummarize(t *testing.T) {
 			return
 		}
 		if req.Model != "local-model" || len(req.Tools) != 0 || len(req.Messages) != 2 || req.Messages[0].Role != "system" ||
+			!strings.HasPrefix(req.Messages[0].Content, "Describe what the tool call does") ||
 			req.Messages[1].Role != "user" || req.Messages[1].Content != "Tool: bash\nCall: git status --short" {
 			t.Errorf("unexpected request body: %+v", req)
 		}

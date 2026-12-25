@@ -113,7 +113,9 @@ the model and shown by `/tools`. Only launch Kikka with a trusted `PATH`.
 
 Esc cancels a running request or command. Type `/help` for commands
 to edit the system message (`/system`), edit message text (`/edit N`), `/undo`
-and `/retry`.
+and `/retry`. The built-in prompts are Markdown files with front matter in
+[`prompts/`](./prompts), embedded at build time. The body of `system.md` is the
+initial system message unless you pass `--system` or resume a saved session.
 
 At startup, Kikka reads `.AGENTS.md` from the current working directory, if
 present. It sends non-blank contents as a separate `developer` message before
@@ -143,9 +145,9 @@ completed operations also record `duration_ms`. Use `/log` to see the path.
 
 Minions are sub-agents that run on the model you select for delegated work.
 They start with a task prompt, not the parent transcript. They share the
-parent's system instructions, `.AGENTS.md`, working directory, and `bash` tool,
-but cannot delegate in turn. Concurrent minions can change the same files, so
-avoid assigning overlapping edits.
+parent's system instructions, sandbox notice, `.AGENTS.md`, working directory,
+and `bash` tool, but cannot delegate in turn. Concurrent minions can change the
+same files, so avoid assigning overlapping edits.
 
 The `minion` tool takes a `prompt` and a `mode`:
 
@@ -183,10 +185,11 @@ When resuming, the saved models are preselected if available.
 
 ## Sandbox
 
-By default, the bash tool description shown by `/tools` and sent to the model
-says Bash runs in a mostly read-only sandbox with no direct internet access.
-If you launch Kikka outside the sandbox, pass `--no-sandbox` to omit that
-notice. The flag only changes the description; it does not change isolation.
+By default, Kikka sends `prompts/sandbox.md` as a separate `developer` message
+before the conversation history on requests from both the main agent and
+minions. The notice is not part of the bash tool description. If you launch
+Kikka outside the sandbox, pass `--no-sandbox` to omit the message. The flag
+does not change isolation.
 
 `sandbox.sh` runs Bubblewrap (`bwrap`) in a separate network namespace. The
 directories you pass are mounted read-write, and the first is the starting

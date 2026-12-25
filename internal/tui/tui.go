@@ -22,6 +22,7 @@ import (
 	"github.com/krilor/kikka/internal/minion"
 	"github.com/krilor/kikka/internal/session"
 	"github.com/krilor/kikka/internal/tools"
+	"github.com/krilor/kikka/prompts"
 )
 
 const helpText = `commands:
@@ -54,7 +55,7 @@ type Config struct {
 	Agents          string // Raw startup contents of .AGENTS.md.
 	Resume          *session.State
 	BashEnvironment string // Startup snapshot of the shell environment.
-	NoSandbox       bool   // Omit the sandbox notice from the bash description.
+	NoSandbox       bool   // Omit the sandbox developer message.
 }
 
 type editTarget int
@@ -1106,7 +1107,7 @@ func (m *model) toolDefinitions() []chat.ToolDef {
 }
 
 func (m *model) bashDefinitions() []chat.ToolDef {
-	return chat.ToolDefinitions(m.cfg.BashEnvironment, m.cfg.NoSandbox)
+	return chat.ToolDefinitions(m.cfg.BashEnvironment)
 }
 
 // formatTools describes the tools registered by the harness, including their input schema.
@@ -1172,23 +1173,25 @@ func (m *model) finishWait() {
 
 // request builds the shared request setup for both the parent and minions.
 func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) chat.Request {
-	devIndex := 0
+	var preamble []chat.Item
 	if m.system != "" {
-		input = slices.Insert(input, devIndex, chat.DeveloperMessage("system", "", m.system))
-		devIndex++
+		preamble = append(preamble, chat.DeveloperMessage(prompts.System().Type, "", m.system))
 	}
-	req := chat.Request{
-		Model:   modelID,
-		Input:   chat.EnsureDeveloperContext(input),
-		Tools:   defs,
-		Include: []string{"reasoning.encrypted_content"},
+	if !m.cfg.NoSandbox {
+		sandbox := prompts.Sandbox()
+		preamble = append(preamble, chat.DeveloperMessage(sandbox.Type, "prompts/sandbox.md", sandbox.Body))
 	}
 	if m.cfg.Agents != "" {
 		section := `<section-agent-md>` + "\n" +
 			strings.TrimSuffix(m.cfg.Agents, "\n") + "\n</section-agent-md>"
-		req.Input = slices.Insert(req.Input, devIndex, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
+		preamble = append(preamble, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
 	}
-	return req
+	return chat.Request{
+		Model:   modelID,
+		Input:   chat.EnsureDeveloperContext(append(preamble, input...)),
+		Tools:   defs,
+		Include: []string{"reasoning.encrypted_content"},
+	}
 }
 
 // send starts a model call for the current history.

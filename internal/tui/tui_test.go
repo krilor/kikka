@@ -84,10 +84,10 @@ func TestAgentsInRequestsAndTranscript(t *testing.T) {
 		t.Fatalf("got %d requests; want 2", len(fp.reqs))
 	}
 	for i, req := range fp.reqs {
-		if len(req.Input) != 3+2*i ||
+		if len(req.Input) != 4+2*i ||
 			req.Input[0].Role != chat.Developer || req.Input[0].Text() != `<context type="system" from=""/>`+"\n\nsys" ||
-			req.Input[1].Role != chat.Developer || !strings.HasPrefix(req.Input[1].Text(), `<context type="project-instructions" from=".AGENTS.md"/>`+"\n\n") || !strings.HasSuffix(req.Input[1].Text(), section) ||
-			req.Input[2].Role != chat.User || req.Input[2].Text() != "first question" {
+			req.Input[2].Role != chat.Developer || !strings.HasPrefix(req.Input[2].Text(), `<context type="project-instructions" from=".AGENTS.md"/>`+"\n\n") || !strings.HasSuffix(req.Input[2].Text(), section) ||
+			req.Input[3].Role != chat.User || req.Input[3].Text() != "first question" {
 			t.Errorf("unexpected request %d: %+v", i, req)
 		}
 	}
@@ -123,7 +123,7 @@ func TestBashToolRunsAutomatically(t *testing.T) {
 	if r := sp.reqs[0]; r.Model != "m1" || len(r.Tools) != 2 || r.Tools[0].Name != chat.BashTool {
 		t.Errorf("request = %+v", r)
 	}
-	got := sp.reqs[1].Input
+	got := sp.reqs[1].Input[1:] // Skip the system message.
 	if len(got) != 5 || got[1].Role != chat.User || got[2].Role != chat.Assistant || got[2].Text() != "I will use a tool" ||
 		got[3].Type != chat.FunctionCallItem || got[3].Call() != call ||
 		got[4].Type != chat.FunctionCallOutput || got[4].CallID != "c1" || got[4].Text() != "<stdout>\nhello\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
@@ -189,7 +189,7 @@ func TestRetryRunsPendingToolCalls(t *testing.T) {
 		t.Fatalf("a message must not be appended after unanswered tool calls: %+v", m.msgs)
 	}
 	typeAndEnter(t, m, "/retry")
-	if len(sp.reqs) != 1 || sp.reqs[0].Input[2].Text() != "<stdout>\nagain\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
+	if len(sp.reqs) != 1 || sp.reqs[0].Input[3].Text() != "<stdout>\nagain\n</stdout>\n<stderr>\n</stderr>\n<exit_code>0</exit_code>" {
 		t.Errorf("requests = %+v", sp.reqs)
 	}
 }
@@ -212,7 +212,7 @@ func TestEditSystemAndMessageThenRetry(t *testing.T) {
 		t.Fatalf("want 2 calls, got %d", len(fp.reqs))
 	}
 	r := fp.reqs[1]
-	if len(r.Input) != 2 || r.Input[0].Text() != `<context type="system" from=""/>`+"\n\nnew sys" || r.Input[1].Text() != "edited" {
+	if len(r.Input) != 3 || r.Input[0].Text() != `<context type="system" from=""/>`+"\n\nnew sys" || r.Input[2].Text() != "edited" {
 		t.Errorf("retry request = %+v", r)
 	}
 }
@@ -374,14 +374,26 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 					t.Errorf("/tools output missing %q: %s", want, got)
 				}
 			}
-			if strings.Contains(got, notice) == tc.noSandbox {
-				t.Errorf("unexpected sandbox notice state in /tools output: %s", got)
+			if strings.Contains(got, notice) {
+				t.Errorf("sandbox notice should not appear in /tools output: %s", got)
 			}
 			typeAndEnter(t, m, "hello")
 			if len(fp.reqs) != 1 || len(fp.reqs[0].Tools) != 2 {
 				t.Fatalf("expected one request with the bash and minion tools: %+v", fp.reqs)
 			}
+			input := fp.reqs[0].Input
+			if tc.noSandbox {
+				if len(input) != 1 || input[0].Role != chat.User {
+					t.Errorf("--no-sandbox should omit the developer message: %+v", input)
+				}
+			} else if len(input) != 2 || input[0].Role != chat.Developer ||
+				input[0].Text() != `<context type="sandbox" from="prompts/sandbox.md"/>`+"\n\n"+notice || input[1].Role != chat.User {
+				t.Errorf("expected a separate sandbox developer message before history: %+v", input)
+			}
 			for _, tool := range fp.reqs[0].Tools {
+				if strings.Contains(tool.Description, notice) {
+					t.Errorf("sandbox notice should not appear in tool description: %q", tool.Description)
+				}
 				var schema struct {
 					Required   []string `json:"required"`
 					Properties map[string]struct {
@@ -527,7 +539,7 @@ func TestRetriedReplyStartsExpanded(t *testing.T) {
 	press(m, tea.KeyUp, tea.KeySpace, tea.KeyEscape)
 	fp.reply.Output = []chat.Item{chat.TextMessage(chat.Assistant, "replacement reply")}
 	typeAndEnter(t, m, "/retry")
-	if len(fp.reqs) != 2 || len(fp.reqs[1].Input) != 1 || fp.reqs[1].Input[0].Role != chat.User {
+	if len(fp.reqs) != 2 || len(fp.reqs[1].Input) != 2 || fp.reqs[1].Input[1].Role != chat.User {
 		t.Fatalf("retry should remove all items in the previous reply: %+v", fp.reqs)
 	}
 	if got := m.vp.GetContent(); !strings.Contains(got, "replacement reply") || strings.Contains(got, "▸") {
@@ -661,8 +673,8 @@ func TestResumeRestoresConversationWithoutSending(t *testing.T) {
 		t.Fatalf("got %d requests; want 1", len(fp.reqs))
 	}
 	req := fp.reqs[0]
-	if req.Model != saved.Model || len(req.Input) != 3 ||
-		req.Input[0].Text() != `<context type="system" from=""/>`+"\n\n"+saved.Instructions || req.Input[1].Text() != saved.Input[0].Text() || req.Input[2].Text() != saved.Draft {
+	if req.Model != saved.Model || len(req.Input) != 4 ||
+		req.Input[0].Text() != `<context type="system" from=""/>`+"\n\n"+saved.Instructions || req.Input[2].Text() != saved.Input[0].Text() || req.Input[3].Text() != saved.Draft {
 		t.Fatalf("unexpected resumed request: %+v", req)
 	}
 }
@@ -705,7 +717,7 @@ func TestPromptTimingSurvivesResumeButStaysOffWire(t *testing.T) {
 	if prompt.Timing.At.IsZero() || prompt.Timing.Elapsed < time.Second || !m.draftStarted.IsZero() {
 		t.Fatalf("unexpected prompt timing: %v (draft start %v)", prompt.Timing, m.draftStarted)
 	}
-	wire, err := json.Marshal(fp.reqs[0].Input[1])
+	wire, err := json.Marshal(fp.reqs[0].Input[2])
 	if err != nil || string(wire) != `{"type":"message","role":"user","content":"b"}` {
 		t.Fatalf("prompt on wire = %s, %v", wire, err)
 	}

@@ -342,11 +342,8 @@ func BashToolDef() ToolDef {
 }
 
 // ToolDefinitions returns the base tools shared by the main agent and minions.
-func ToolDefinitions(bashEnvironment string, noSandbox bool) []ToolDef {
+func ToolDefinitions(bashEnvironment string) []ToolDef {
 	bash := BashToolDef()
-	if !noSandbox {
-		bash.Description += "\nBash runs in a mostly read-only sandbox with no direct internet access."
-	}
 	if bashEnvironment != "" {
 		bash.Description += "\n" + bashEnvironment
 	}

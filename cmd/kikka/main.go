@@ -17,9 +17,8 @@ import (
 	"github.com/krilor/kikka/internal/tools"
 	"github.com/krilor/kikka/internal/toolsummary"
 	"github.com/krilor/kikka/internal/tui"
+	"github.com/krilor/kikka/prompts"
 )
-
-const defaultSystem = `You are a coding assistant working in the user's current directory. Use bash to inspect files, edit them and run code. Keep commands small and explain briefly what you do. Declare the intent of each tool call: discovery, execution, verification, or review.`
 
 func main() {
 	if err := run(); err != nil {
@@ -31,10 +30,10 @@ func main() {
 func run() (err error) {
 	model := flag.String("model", "gpt-6-luna", "model preselected in the picker")
 	minionModel := flag.String("minion-model", "gpt-6-luna", "minion model preselected in the picker")
-	system := flag.String("system", defaultSystem, "initial system message")
+	system := flag.String("system", prompts.System().Body, "initial system message")
 	logDir := flag.String("log-dir", calllog.DefaultDir(), "directory for call logs")
 	resume := flag.String("resume", "", "resume a saved session by ID")
-	noSandbox := flag.Bool("no-sandbox", false, "omit the bash sandbox notice (does not change sandboxing)")
+	noSandbox := flag.Bool("no-sandbox", false, "omit the sandbox developer message (does not change sandboxing)")
 	summaryModel := flag.String("summary-model", "", "enable tool call summaries using the specified local llama model")
 	flag.Parse()
 
