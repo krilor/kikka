@@ -131,15 +131,17 @@ Esc cancels a running request or command. Type `/help` for commands
 to edit the system message (`/system`), edit message text (`/edit N`), `/undo`
 and `/retry`. The built-in prompts are Markdown files with front matter in
 [`prompts/`](./prompts), embedded at build time. The body of `system.md` is the
-initial system message unless you pass `--system` or resume a saved session.
+initial developer message unless you pass `--system` or resume a saved session.
 
 At startup, Kikka reads `.AGENTS.md` from the current working directory, if
 present. It sends non-blank contents as a separate `developer` message before
 the conversation history on every model request. The file is wrapped in a
-`<section-agent-md>` tag. The transcript shows the original contents under a
-`[developer · .AGENTS.md]` heading; this is not an editable conversation row,
-and the contents are not saved in the session. It does not change `/system`.
-Restart Kikka to pick up edits.
+`<section-agent-md>` tag. The message overview shows the developer instructions
+(system prompt, sandbox notice, project instructions, final-review reminder,
+and enabled skills) before the conversation. The `.AGENTS.md` contents appear
+under a `[developer · .AGENTS.md]` heading; these instruction messages are not
+editable conversation rows or saved in the session. Project instructions do not
+change `/system`. Restart Kikka to pick up edits.
 Only launch Kikka in directories whose `.AGENTS.md` you trust: the model can
 act on those instructions using the automatically executed `bash` tool.
 

@@ -117,11 +117,24 @@ func TestPrekFinalReviewInRequest(t *testing.T) {
 	}
 	review := with.Input[len(with.Input)-2]
 	if review.Role != chat.Developer || !strings.Contains(review.Text(), "After changing files") ||
-		!strings.Contains(review.Text(), "`prek run --hide-status passed --hide-status skipped` as a final review step") {
+		!strings.Contains(review.Text(), "`prek run --files $(git diff --name-only HEAD; git ls-files -o --exclude-standard) --hide-status passed --hide-status skipped` as a final review step") {
 		t.Errorf("unexpected final review message: %+v", review)
 	}
 	if last := with.Input[len(with.Input)-1]; last.Role != chat.User || last.Text() != input[0].Text() {
 		t.Errorf("unexpected last input item: %+v", last)
+	}
+	overview, _ := m.transcript()
+	plainOverview := strings.Join(strings.Fields(ansi.Strip(overview)), " ")
+	// Terminal wrapping may break a hyphenated token across lines. Rejoin it
+	// before checking the rendered developer instruction.
+	plainOverview = strings.ReplaceAll(plainOverview, "- ", "-")
+	for _, want := range []string{"[developer]", "sys", "[developer · prompts/sandbox.md]", "[developer · .pre-commit-config.yaml]", "prek run --files $(git diff --name-only HEAD; git ls-files -o --exclude-standard) --hide-status passed --hide-status skipped"} {
+		if !strings.Contains(plainOverview, want) {
+			t.Errorf("message overview missing developer instruction %q: %s", want, plainOverview)
+		}
+	}
+	if strings.Contains(plainOverview, "[system]") {
+		t.Errorf("system prompt should appear as a developer message: %s", overview)
 	}
 }
 
@@ -417,8 +430,10 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 					t.Errorf("/tools output missing %q: %s", want, got)
 				}
 			}
-			if strings.Contains(got, notice) {
-				t.Errorf("sandbox notice should not appear in /tools output: %s", got)
+			if tc.noSandbox && strings.Contains(got, notice) {
+				t.Errorf("sandbox notice should not appear with --no-sandbox: %s", got)
+			} else if !tc.noSandbox && (!strings.Contains(got, "[developer · prompts/sandbox.md]") || !strings.Contains(got, notice)) {
+				t.Errorf("message overview should include the sandbox developer message: %s", got)
 			}
 			typeAndEnter(t, m, "hello")
 			if len(fp.reqs) != 1 || len(fp.reqs[0].Tools) != 2 {
@@ -736,7 +751,7 @@ func TestToolCallAndResultShowLastSixIDCharacters(t *testing.T) {
 		(chat.FunctionCall{CallID: id, Name: chat.BashTool}).Item(),
 		chat.ToolResult(id, "ok"),
 	}
-	text, _ := m.renderConversation(m.system, chat.Timing{}, items, nil, 0, func(int) bool { return false })
+	text, _ := m.renderConversation(m.developerMessages(), items, nil, 0, func(int) bool { return false })
 	if strings.Count(text, "[id: 567890]") != 2 || strings.Contains(text, id) {
 		t.Fatalf("tool call and result should show only the matching ID suffix: %q", text)
 	}

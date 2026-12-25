@@ -179,7 +179,7 @@ func (m *model) refreshMinionTranscript() {
 	follow := b.vp.AtBottom()
 	b.vp.SetWidth(m.paneWidth())
 	b.vp.SetHeight(max(m.height-2, 1))
-	text, _ := m.renderConversation(s.system, s.systemTiming, items, notes, 0, func(int) bool { return true })
+	text, _ := m.renderConversation(m.developerMessagesFor(s.system, s.systemTiming), items, notes, 0, func(int) bool { return true })
 	b.vp.SetContent(text)
 	if follow {
 		b.vp.GotoBottom()

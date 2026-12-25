@@ -1296,30 +1296,40 @@ func (m *model) finishWait() {
 }
 
 // request builds the shared request setup for both the parent and minions.
-func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) chat.Request {
-	var preamble []chat.Item
-	if m.system != "" {
-		preamble = append(preamble, chat.DeveloperMessage(prompts.System().Type, "", m.system))
+func (m *model) developerMessages() []chat.Item {
+	return m.developerMessagesFor(m.system, m.systemTiming)
+}
+
+func (m *model) developerMessagesFor(system string, systemTiming chat.Timing) []chat.Item {
+	var messages []chat.Item
+	if system != "" {
+		message := chat.DeveloperMessage(prompts.System().Type, "", system)
+		message.Timing = systemTiming
+		messages = append(messages, message)
 	}
 	if !m.cfg.NoSandbox {
 		sandbox := prompts.Sandbox()
-		preamble = append(preamble, chat.DeveloperMessage(sandbox.Type, "prompts/sandbox.md", sandbox.Body))
+		messages = append(messages, chat.DeveloperMessage(sandbox.Type, "prompts/sandbox.md", sandbox.Body))
 	}
 	if m.cfg.Agents != "" {
 		section := `<section-agent-md>` + "\n" +
 			strings.TrimSuffix(m.cfg.Agents, "\n") + "\n</section-agent-md>"
-		preamble = append(preamble, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
+		messages = append(messages, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
 	}
 	if m.cfg.PrekConfig != "" {
-		preamble = append(preamble, chat.DeveloperMessage("final-review", m.cfg.PrekConfig,
-			"After changing files, run `prek run --hide-status passed --hide-status skipped` as a final review step before responding."))
+		messages = append(messages, chat.DeveloperMessage("final-review", m.cfg.PrekConfig,
+			"After changing files, run `prek run --files $(git diff --name-only HEAD; git ls-files -o --exclude-standard) --hide-status passed --hide-status skipped` as a final review step before responding."))
 	}
 	if catalog := m.skillPicker.prompt(); catalog != "" {
-		preamble = append(preamble, chat.DeveloperMessage("available-skills", "", catalog))
+		messages = append(messages, chat.DeveloperMessage("available-skills", "", catalog))
 	}
+	return messages
+}
+
+func (m *model) request(modelID string, input []chat.Item, defs []chat.ToolDef) chat.Request {
 	return chat.Request{
 		Model:   modelID,
-		Input:   chat.EnsureDeveloperContext(append(preamble, input...)),
+		Input:   chat.EnsureDeveloperContext(append(m.developerMessages(), input...)),
 		Tools:   defs,
 		Include: []string{"reasoning.encrypted_content"},
 	}
@@ -1440,7 +1450,7 @@ func timingLabel(timing chat.Timing) string {
 }
 
 func (m *model) transcript() (string, []int) {
-	return m.renderConversation(m.system, m.systemTiming, m.msgs, m.notes, m.selected, m.isExpanded)
+	return m.renderConversation(m.developerMessages(), m.msgs, m.notes, m.selected, m.isExpanded)
 }
 
 const (
@@ -1453,13 +1463,48 @@ type messageHeader struct {
 	label, arrow, timing, usage string
 }
 
-func (m *model) renderConversation(system string, systemTiming chat.Timing, items []chat.Item, notes []string, selected int, expanded func(int) bool) (string, []int) {
+func developerSource(msg chat.Item) string {
+	text := msg.Text()
+	start := strings.Index(text, ` from="`)
+	if start < 0 {
+		return ""
+	}
+	start += len(` from="`)
+	end := strings.Index(text[start:], `"/>`)
+	if end < 0 {
+		return ""
+	}
+	return text[start : start+end]
+}
+
+func developerBody(msg chat.Item) string {
+	text := msg.Text()
+	if end := strings.Index(text, "/>\n\n"); end >= 0 {
+		text = text[end+len("/>\n\n"):]
+	}
+	if strings.HasPrefix(text, "<section-agent-md>\n") && strings.HasSuffix(text, "\n</section-agent-md>") {
+		text = strings.TrimSuffix(strings.TrimPrefix(text, "<section-agent-md>\n"), "\n</section-agent-md>")
+	}
+	return text
+}
+
+func (m *model) renderConversation(developers, items []chat.Item, notes []string, selected int, expanded func(int) bool) (string, []int) {
 	w := max(m.paneWidth(), 20)
 	wrap := lipgloss.NewStyle().Width(w)
-	systemHeader := messageHeader{label: "[system]", timing: timingLabel(systemTiming)}
 	headers := make([]messageHeader, len(items))
-	labelWidth, timingWidth := lipgloss.Width(systemHeader.label), lipgloss.Width(systemHeader.timing)
+	developerHeaders := make([]messageHeader, len(developers))
+	labelWidth, timingWidth := 0, 0
 	var usageWidth int
+	for i, msg := range developers {
+		label := "[developer"
+		if source := developerSource(msg); source != "" {
+			label += " · " + source
+		}
+		row := messageHeader{label: label + "]", timing: timingLabel(msg.Timing)}
+		developerHeaders[i] = row
+		labelWidth = max(labelWidth, lipgloss.Width(row.label))
+		timingWidth = max(timingWidth, lipgloss.Width(row.timing))
+	}
 	for i, msg := range items {
 		prefix := "  "
 		if selected == i+1 {
@@ -1487,7 +1532,7 @@ func (m *model) renderConversation(system string, systemTiming chat.Timing, item
 			if row.arrow == "" {
 				arrow = strings.Repeat(" ", arrowWidth)
 			}
-			if row.usage != "" {
+			if row.timing != "" || row.usage != "" {
 				timing += strings.Repeat(" ", timingWidth-lipgloss.Width(row.timing))
 			}
 		}
@@ -1498,10 +1543,9 @@ func (m *model) renderConversation(system string, systemTiming chat.Timing, item
 	lines := make([]int, 0, len(items))
 	line, offset := 0, 0
 
-	fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(renderHeader(systemHeader, roleStyle[chat.System])), wrap.Render(system))
-	if strings.TrimSpace(m.cfg.Agents) != "" {
-		label := roleStyle[chat.Developer].Render("[developer · .AGENTS.md]")
-		fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(label), wrap.Render(m.cfg.Agents))
+	for i, msg := range developers {
+		fmt.Fprintf(&b, "%s\n%s\n\n", wrap.Render(renderHeader(developerHeaders[i], roleStyle[chat.Developer])),
+			wrap.Render(m.renderContent(developerBody(msg), chat.Developer, wrap)))
 	}
 	for i, msg := range items {
 		// The viewport treats both CR and LF as line breaks.
