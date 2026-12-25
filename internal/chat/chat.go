@@ -93,11 +93,14 @@ func TextMessage(role Role, text string) Item {
 	return Item{Type: Message, Role: role, Content: textJSON(text)}
 }
 
-// DeveloperMessage adds stable source metadata to a developer message.
+// DeveloperMessage adds a context type and optional source to a developer message.
 func DeveloperMessage(contextType, from, text string) Item {
 	attr := strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;")
-	header := fmt.Sprintf(`<context type="%s" from="%s"/>`, attr.Replace(contextType), attr.Replace(from))
-	return TextMessage(Developer, header+"\n\n"+text)
+	header := fmt.Sprintf(`<context type="%s"`, attr.Replace(contextType))
+	if from != "" {
+		header += fmt.Sprintf(` from="%s"`, attr.Replace(from))
+	}
+	return TextMessage(Developer, header+"/>\n\n"+text)
 }
 
 // EnsureDeveloperContext prefixes unannotated developer messages with a generic

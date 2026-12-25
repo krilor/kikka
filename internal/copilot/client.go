@@ -9,12 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/chat"
 )
 
@@ -31,17 +31,20 @@ const (
 type Client struct {
 	HTTP    *http.Client
 	BaseURL string
-	Log     *calllog.Logger
+	log     *slog.Logger
 
 	mu        sync.Mutex
 	endpoints map[string][]string // model id -> endpoints, from Models
 }
 
-func New(log *calllog.Logger) *Client {
+func New(log *slog.Logger) *Client {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return &Client{
 		HTTP:    &http.Client{Timeout: 5 * time.Minute},
 		BaseURL: baseURL,
-		Log:     log,
+		log:     log,
 	}
 }
 
@@ -92,11 +95,12 @@ func raw(b []byte) any {
 // Models lists all models that declare endpoints. Only chat models served by
 // /chat/completions or /responses are marked selectable.
 func (c *Client) Models(ctx context.Context) ([]chat.Model, error) {
-	c.Log.Log("models_request", map[string]string{"path": "/models"})
+	c.log.DebugContext(ctx, "models_request", "path", "/models")
 	start := time.Now()
 	status, data, err := c.do(ctx, http.MethodGet, "/models", nil)
-	end := time.Now()
-	c.Log.LogTimed(end, end.Sub(start), "models_response", map[string]any{"status": status, "body": raw(data), "error": errString(err)})
+	if c.log.Enabled(ctx, slog.LevelDebug) {
+		c.log.DebugContext(ctx, "models_response", "status", status, "duration_ms", time.Since(start).Milliseconds(), "body", raw(data), "error", err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -179,13 +183,6 @@ func contains(s []string, v string) bool {
 	return false
 }
 
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
 // Complete sends Responses-format history to the endpoint that serves the model.
 func (c *Client) Complete(ctx context.Context, req chat.Request) (chat.Response, error) {
 	path := c.endpointFor(req.Model)
@@ -223,17 +220,13 @@ func (c *Client) infer(ctx context.Context, path string, input, output any) erro
 	if err != nil {
 		return err
 	}
-	c.Log.Log("model_request", map[string]any{"path": path, "body": json.RawMessage(body)})
+	c.log.DebugContext(ctx, "model_request", "path", path, "body", json.RawMessage(body))
 	start := time.Now()
 	status, data, err := c.do(ctx, http.MethodPost, path, body)
-	end := time.Now()
-	elapsed := end.Sub(start)
-	c.Log.LogTimed(end, elapsed, "model_response", map[string]any{
-		"status":      status,
-		"duration_ms": elapsed.Milliseconds(), // Retained for existing log readers.
-		"body":        raw(data),
-		"error":       errString(err),
-	})
+	if c.log.Enabled(ctx, slog.LevelDebug) {
+		c.log.DebugContext(ctx, "model_response", "path", path, "status", status,
+			"duration_ms", time.Since(start).Milliseconds(), "body", raw(data), "error", err)
+	}
 	if err != nil {
 		return err
 	}

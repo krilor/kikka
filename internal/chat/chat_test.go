@@ -35,7 +35,7 @@ func TestDeveloperContextHeaders(t *testing.T) {
 		TextMessage(User, "question"),
 	}
 	got := EnsureDeveloperContext(items)
-	if got[0].Text() != `<context type="message" from=""/>`+"\n\nrules" ||
+	if got[0].Text() != `<context type="message"/>`+"\n\nrules" ||
 		got[1].Text() != `<context type="project" from="a&amp;b.md"/>`+"\n\nproject rules" ||
 		got[2].Text() != "question" {
 		t.Fatalf("contextualized messages = %+v", got)

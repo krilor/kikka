@@ -4,6 +4,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -45,7 +46,7 @@ Press ↑ from an empty composer to browse with ↑/↓ or pgup/pgdn. Space togg
 o/O opens a blank message below/above the selection; cc clears the selected message for editing.
 New messages are inserted as user messages without sending a request. Tool calls and their results stay together.
 Deleting a tool call or result removes the whole call/result group. Esc or ↓ past the newest message returns to composing.
-Enter sends, ctrl+j inserts a newline, ctrl+r opens the slash-command palette, pgup/pgdn scroll, and ctrl+c quits.
+Enter sends, ctrl+j inserts a newline, ctrl+r opens the slash-command palette, ctrl+l toggles logs, pgup/pgdn scroll, and ctrl+c quits.
 Esc cancels a running request or command. The model's bash commands run automatically. Start a message with // to send a literal leading slash.`
 
 // Config is what the TUI needs to run.
@@ -129,6 +130,7 @@ type model struct {
 	minionModelID string
 	minions       minionState
 	minionPane    minionPane
+	logs          logPane
 	sidebar       sidebar
 	system        string
 	msgs          []chat.Item
@@ -244,6 +246,12 @@ func New(cfg Config) tea.Model {
 			m.draftStarted = time.Now()
 		}
 	}
+	if cfg.PrekConfig != "" {
+		cfg.Log.Slog().Info("Added final-review developer prompt after detecting prek", "tool", "prek", "config", cfg.PrekConfig)
+	}
+	if cfg.Agents != "" {
+		cfg.Log.Slog().Info("Added project instructions developer prompt", "source", ".AGENTS.md")
+	}
 	return m
 }
 
@@ -328,11 +336,24 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.minionPane.active != nil {
 			m.refreshMinionTranscript()
 		}
+		if m.logs.open {
+			m.refreshLogs()
+		}
+		return m, nil
+
+	case logTickMsg:
+		if m.logs.open && msg.generation == m.logs.generation {
+			m.refreshLogs()
+			return m, logTick(m.logs.generation)
+		}
 		return m, nil
 
 	case modelsMsg:
 		m.modelsDone, m.modelsErr, m.models = true, msg.err, msg.models
 		m.cursor = m.firstSelectable()
+		if msg.err != nil {
+			m.cfg.Log.Slog().Error("Could not load the model list; see the model picker for details")
+		}
 		return m, nil
 
 	case waitTickMsg:
@@ -353,15 +374,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		start := len(m.msgs)
 		if msg.err != nil {
+			if errors.Is(msg.err, context.Canceled) {
+				m.cfg.Log.Slog().Debug("Model request canceled")
+			} else {
+				m.cfg.Log.Slog().Error("Model request failed; see the transcript for details", "model", m.modelID)
+			}
 			m.note(errStyle.Render("error: "+msg.err.Error()) + usageLabel(msg.resp.Usage) + timingLabel(msg.timing))
 		} else {
 			m.msgs = msg.resp.AppendOutput(m.msgs, msg.timing)
 			for _, item := range m.msgs[start:] {
 				if item.Type == chat.FunctionCallItem {
-					m.logTimed(msg.timing, "tool_call", item)
+					m.debugTimed(msg.timing, "tool_call", item)
 				}
 			}
 			if status := msg.resp.Status; status != "" && status != "completed" {
+				m.cfg.Log.Slog().Warn("Model response did not complete", "model", m.modelID, "status", status)
 				if details := msg.resp.IncompleteDetails; details != nil && details.Reason != "" {
 					status += ": " + details.Reason
 				}
@@ -418,6 +445,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.receiveToolResult(msg)
 
 	case tea.KeyPressMsg:
+		if msg.String() == "ctrl+l" {
+			return m, m.toggleLogs()
+		}
+		if m.logs.open {
+			return m, m.logsKey(msg.String())
+		}
 		if m.diagnosticsToSend != "" {
 			return m, m.diagnosticsKey(msg.String())
 		}
@@ -519,7 +552,7 @@ func (m *model) receiveToolResult(msg toolResultMsg) tea.Cmd {
 	item := chat.ToolResult(msg.callID, msg.output)
 	item.Timing = msg.timing
 	m.msgs = append(m.msgs, item)
-	m.logTimed(msg.timing, "tool_result", map[string]any{"call_id": msg.callID, "output": msg.output})
+	m.debugTimed(msg.timing, "tool_result", map[string]any{"call_id": msg.callID, "output": msg.output})
 	m.refresh()
 	return m.advance()
 }
@@ -615,7 +648,7 @@ func (m *model) transcriptKey(k, pendingOp string) tea.Cmd {
 		}
 		start, end := m.messageGroup(i)
 		for j := start; j < end; j++ {
-			m.cfg.Log.Log("message_delete", map[string]any{"index": j + 1, "message": m.msgs[j]})
+			m.cfg.Log.Slog().Debug("message_delete", "index", j+1, "message", m.msgs[j])
 		}
 		m.removeMessages(start, end)
 		if len(m.msgs) == 0 {
@@ -957,7 +990,7 @@ func (m *model) modelRow(i int) string {
 func (m *model) finishPick(id string) {
 	if !m.pickingMinion {
 		m.modelID = id
-		m.cfg.Log.Log("model_set", id)
+		m.cfg.Log.Slog().Info("Selected main model", "model", id)
 		if m.pickingMainOnly {
 			m.picking, m.pickingMainOnly = false, false
 			m.refresh()
@@ -968,7 +1001,7 @@ func (m *model) finishPick(id string) {
 		return
 	}
 	m.minionModelID, m.picking, m.pickingMinion, m.pickingAfterClear = id, false, false, false
-	m.cfg.Log.Log("minion_model_set", id)
+	m.cfg.Log.Slog().Info("Selected minion model", "model", id)
 	m.refresh()
 }
 
@@ -1032,12 +1065,12 @@ func finished(start time.Time) chat.Timing {
 	return chat.Timing{At: at, Elapsed: at.Sub(start)}
 }
 
-func (m *model) logTimed(timing chat.Timing, kind string, data any) {
+func (m *model) debugTimed(timing chat.Timing, kind string, data any) {
 	if timing.At.IsZero() {
-		m.cfg.Log.Log(kind, data)
+		m.cfg.Log.Slog().Debug(kind, "data", data)
 		return
 	}
-	m.cfg.Log.LogTimed(timing.At, timing.Elapsed, kind, data)
+	m.cfg.Log.Slog().Debug(kind, "data", data, "duration_ms", timing.Elapsed.Milliseconds())
 }
 
 // submit handles the editor content according to the current mode.
@@ -1049,7 +1082,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 	case m.edit == editSystem:
 		m.system = text
 		m.systemTiming = finished(m.draftStarted)
-		m.logTimed(m.systemTiming, "system_set", text)
+		m.debugTimed(m.systemTiming, "system_set", text)
 		m.edit = editNone
 	case m.edit == editMessage:
 		item := m.msgs[m.editIdx]
@@ -1060,7 +1093,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		}
 		m.msgs[m.editIdx].Timing = item.Timing
 		m.msgs[m.editIdx].Usage = item.Usage
-		m.logTimed(finished(m.draftStarted), "message_edit", map[string]any{"index": m.editIdx + 1, "content": text})
+		m.debugTimed(finished(m.draftStarted), "message_edit", map[string]any{"index": m.editIdx + 1, "content": text})
 		m.edit = editNone
 	case m.edit == insertMessage:
 		if text == "" {
@@ -1070,7 +1103,7 @@ func (m *model) submit() (tea.Model, tea.Cmd) {
 		msg := chat.TextMessage(chat.User, text)
 		msg.Timing = finished(m.draftStarted)
 		m.msgs = slices.Insert(m.msgs, m.editIdx, msg)
-		m.logTimed(msg.Timing, "message_insert", map[string]any{"index": m.editIdx + 1, "message": msg})
+		m.debugTimed(msg.Timing, "message_insert", map[string]any{"index": m.editIdx + 1, "message": msg})
 		m.edit = editNone
 	case strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "//"):
 		return m.command(text)
@@ -1095,7 +1128,7 @@ func (m *model) sendUserMessage(text string) tea.Cmd {
 	item := chat.TextMessage(chat.User, text)
 	item.Timing = finished(m.draftStarted)
 	m.msgs = append(m.msgs, item)
-	m.logTimed(item.Timing, "user_message", text)
+	m.debugTimed(item.Timing, "user_message", text)
 	m.resetComposer()
 	m.refresh()
 	return m.send()
@@ -1137,7 +1170,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		} else {
 			m.system = arg
 			m.systemTiming = finished(draftStarted)
-			m.logTimed(m.systemTiming, "system_set", arg)
+			m.debugTimed(m.systemTiming, "system_set", arg)
 		}
 	case "/edit":
 		n, err := strconv.Atoi(arg)
@@ -1157,7 +1190,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		}
 		last := m.msgs[len(m.msgs)-1]
 		m.removeMessages(len(m.msgs)-1, len(m.msgs))
-		m.cfg.Log.Log("undo", last)
+		m.cfg.Log.Slog().Debug("undo", "item", last)
 	case "/retry":
 		if len(chat.Pending(m.msgs)) == 0 {
 			// Regenerate the whole last reply, including its reasoning or other
@@ -1172,7 +1205,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 				start--
 			}
 			for _, item := range m.msgs[start:end] {
-				m.cfg.Log.Log("undo", item)
+				m.cfg.Log.Slog().Debug("undo", "item", item)
 			}
 			m.removeMessages(start, end)
 		}
@@ -1204,7 +1237,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 		m.picking, m.pickingMinion, m.pickingAfterClear = true, false, true
 		m.cursor = m.firstSelectable()
 		if m.cfg.Log != nil {
-			m.cfg.Log.Log("session_clear", map[string]any{"model": m.modelID, "messages": clearedCount})
+			m.cfg.Log.Slog().Info("Cleared session", "model", m.modelID, "messages", clearedCount)
 		}
 		m.refresh()
 		return m, nil
@@ -1217,7 +1250,7 @@ func (m *model) command(line string) (tea.Model, tea.Cmd) {
 			m.note(errStyle.Render("unknown model " + arg + "; see /model"))
 		default:
 			m.modelID = arg
-			m.cfg.Log.Log("model_set", arg)
+			m.cfg.Log.Slog().Info("Selected main model", "model", arg)
 		}
 	default:
 		m.note(errStyle.Render("unknown command " + name + "; see /help"))
@@ -1310,7 +1343,7 @@ func (m *model) developerMessagesFor(system string, systemTiming chat.Timing) []
 	}
 	if !m.cfg.NoSandbox {
 		sandbox := prompts.Sandbox()
-		messages = append(messages, chat.DeveloperMessage(sandbox.Type, "prompts/sandbox.md", sandbox.Body))
+		messages = append(messages, chat.DeveloperMessage(sandbox.Type, "", sandbox.Body))
 	}
 	if m.cfg.Agents != "" {
 		section := `<section-agent-md>` + "\n" +
@@ -1318,7 +1351,7 @@ func (m *model) developerMessagesFor(system string, systemTiming chat.Timing) []
 		messages = append(messages, chat.DeveloperMessage("project-instructions", ".AGENTS.md", section))
 	}
 	if m.cfg.PrekConfig != "" {
-		messages = append(messages, chat.DeveloperMessage("final-review", m.cfg.PrekConfig,
+		messages = append(messages, chat.DeveloperMessage("final-review", "",
 			"After changing files, run `prek run --files $(git diff --name-only HEAD; git ls-files -o --exclude-standard) --hide-status passed --hide-status skipped` as a final review step before responding."))
 	}
 	if catalog := m.skillPicker.prompt(); catalog != "" {
@@ -1464,18 +1497,16 @@ type messageHeader struct {
 	label, arrow, timing, usage string
 }
 
-func developerSource(msg chat.Item) string {
-	text := msg.Text()
-	start := strings.Index(text, ` from="`)
-	if start < 0 {
+func developerContextLabel(msg chat.Item) string {
+	header, _, ok := strings.Cut(msg.Text(), "/>\n\n")
+	if !ok || !strings.HasPrefix(header, `<context type="`) {
 		return ""
 	}
-	start += len(` from="`)
-	end := strings.Index(text[start:], `"/>`)
-	if end < 0 {
-		return ""
+	if _, source, ok := strings.Cut(header, ` from="`); ok && source != `"` {
+		return strings.TrimSuffix(source, `"`)
 	}
-	return text[start : start+end]
+	contextType, _, _ := strings.Cut(strings.TrimPrefix(header, `<context type="`), `"`)
+	return contextType
 }
 
 func developerBody(msg chat.Item) string {
@@ -1498,8 +1529,8 @@ func (m *model) renderConversation(developers, items []chat.Item, notes []string
 	var usageWidth int
 	for i, msg := range developers {
 		label := "[developer"
-		if source := developerSource(msg); source != "" {
-			label += " · " + source
+		if contextLabel := developerContextLabel(msg); contextLabel != "" {
+			label += " · " + contextLabel
 		}
 		row := messageHeader{label: label + "]", timing: timingLabel(msg.Timing)}
 		developerHeaders[i] = row
@@ -1633,11 +1664,16 @@ func (m *model) status() string {
 func (m *model) keyHints() string {
 	const hints = "↑/↓ browse (↑ from empty input) · pgup/pgdn page · space expand/collapse\n" +
 		"dd delete · i edit\no/O insert below/above · cc clear and edit\n" +
-		"esc back/cancel · enter send/save · ctrl+j newline · ctrl+r commands · ctrl+g session tree · /help"
+		"esc back/cancel · enter send/save · ctrl+j newline · ctrl+r commands · ctrl+g session tree · ctrl+l logs · /help"
 	return dim.Render(lipgloss.Wrap(hints, max(1, m.paneWidth()), ""))
 }
 
 func (m *model) View() tea.View {
+	if m.logs.open {
+		v := tea.NewView(m.logsView())
+		v.AltScreen = true
+		return v
+	}
 	if m.searching {
 		v := tea.NewView(m.paletteView())
 		v.AltScreen = true

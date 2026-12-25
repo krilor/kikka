@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -32,12 +33,16 @@ var client = &http.Client{
 
 // Local returns an optional summarizer using the loopback llama server.
 // A blank model disables summaries. Failed requests return an empty title.
-func Local(ctx context.Context, model string) func(chat.FunctionCall) string {
+func Local(ctx context.Context, log *slog.Logger, model string) func(chat.FunctionCall) string {
 	if model == "" {
 		return nil
 	}
 	return func(call chat.FunctionCall) string {
-		return summarize(ctx, client, endpoint, model, call)
+		log.DebugContext(ctx, "tool_summary_request", "model", model, "tool", call.Name, "call_id", call.CallID)
+		start := time.Now()
+		title := summarize(ctx, client, endpoint, model, call)
+		log.DebugContext(ctx, "tool_summary_response", "call_id", call.CallID, "has_title", title != "", "duration_ms", time.Since(start).Milliseconds())
+		return title
 	}
 }
 

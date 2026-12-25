@@ -50,8 +50,8 @@ func (m *model) startMinion(call chat.FunctionCall) tea.Cmd {
 		items: []chat.Item{chat.TextMessage(chat.User, task.Prompt)}, changed: make(chan struct{}, 1),
 	}
 	m.minions.sessions = slices.Insert(m.minions.sessions, 0, worker)
-	provider, log, executor := m.cfg.Provider, m.cfg.Log, m.cfg.BashExecutor
-	log.Log("minion_start", map[string]any{"minion_id": id, "call_id": call.CallID, "mode": task.Mode, "model": req.Model})
+	provider, log, executor := m.cfg.Provider, m.cfg.Log.Slog(), m.cfg.BashExecutor
+	log.Info("Started minion", "minion_id", id, "call_id", call.CallID, "mode", task.Mode, "model", req.Model)
 	run := func() tea.Msg {
 		defer cancel()
 		defer close(worker.changed)
@@ -66,7 +66,12 @@ func (m *model) startMinion(call chat.FunctionCall) tea.Cmd {
 			}
 		}
 		timing := finished(start)
-		log.LogTimed(timing.At, timing.Elapsed, "minion_finish", map[string]any{"minion_id": id, "output": output})
+		log.Debug("minion_finish", "minion_id", id, "status", status, "output", output, "duration_ms", timing.Elapsed.Milliseconds())
+		if status == "failed" {
+			log.Error("Minion failed; see its transcript for details", "minion_id", id)
+		} else {
+			log.Info("Minion finished", "minion_id", id, "status", status)
+		}
 		return minionResultMsg{id: id, output: output, timing: timing, status: status}
 	}
 	if task.Mode == minion.Blocking {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +35,9 @@ func run() (err error) {
 	model := flag.String("model", "gpt-6-luna", "model preselected in the picker")
 	minionModel := flag.String("minion-model", "gpt-6-luna", "minion model preselected in the picker")
 	system := flag.String("system", prompts.System().Body, "initial system message")
-	logDir := flag.String("log-dir", calllog.DefaultDir(), "directory for call logs")
+	logDir := flag.String("log-dir", calllog.DefaultDir(), "directory for structured logs")
+	var level slog.Level
+	flag.TextVar(&level, "log-level", slog.LevelInfo, "minimum log level: debug, info, warn, error")
 	resume := flag.String("resume", "", "resume a saved session by ID")
 	noSandbox := flag.Bool("no-sandbox", false, "omit the sandbox developer message (does not change sandboxing)")
 	summaryModel := flag.String("summary-model", "", "enable tool call summaries using the specified local llama model")
@@ -56,7 +59,7 @@ func run() (err error) {
 		saved = &state
 	}
 
-	log, err := calllog.Open(*logDir)
+	log, err := calllog.Open(*logDir, level)
 	if err != nil {
 		return fmt.Errorf("open log: %w", err)
 	}
@@ -66,6 +69,7 @@ func run() (err error) {
 		}
 	}()
 
+	logger := log.Slog()
 	home, _ := os.UserHomeDir()
 	project := "."
 	if *noProjectSkills {
@@ -73,14 +77,14 @@ func run() (err error) {
 	}
 	catalog, skillWarnings := skills.Discover(project, home)
 	for _, diagnostic := range skillWarnings {
-		log.Log("skill_discovery_warning", diagnostic.Error())
+		logger.Warn("Skill discovery warning", "error", diagnostic)
 	}
 
 	executor := tools.Executor{}
 	var lspStatus, currentDiagnostics func() string
 	goDiagnostics, startErr := diagnostics.Start(context.Background(), ".")
 	if startErr != nil {
-		log.Log("diagnostics_start_warning", startErr.Error())
+		logger.Warn("Could not start Go diagnostics", "error", startErr)
 		lspStatus = func() string { return fmt.Sprintf("LSP: gopls startup failed: %v", startErr) }
 	} else if goDiagnostics != nil {
 		defer goDiagnostics.Close()
@@ -92,8 +96,8 @@ func run() (err error) {
 	summaryCtx, cancelSummaries := context.WithCancel(context.Background())
 	defer cancelSummaries()
 	final, err := tea.NewProgram(tui.New(tui.Config{
-		Provider:        copilot.New(log),
-		SummarizeTool:   toolsummary.Local(summaryCtx, *summaryModel),
+		Provider:        copilot.New(logger),
+		SummarizeTool:   toolsummary.Local(summaryCtx, logger, *summaryModel),
 		Log:             log,
 		Model:           *model,
 		MinionModel:     *minionModel,

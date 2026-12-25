@@ -9,7 +9,7 @@ The harness..
 * uses GitHub Copilot for chat and optionally local llama for tool call titles
 * is a tui based on libs from [charm.land](https://charm.land/)
 * is minimal
-* logs all model and tool calls for inspection
+* captures structured harness logs and optional model and tool traces
 
 The harness is a direct interface for API calls, allowing the user to modify
 system and user messages. It offers two tools: `bash` runs commands in the
@@ -138,7 +138,9 @@ present. It sends non-blank contents as a separate `developer` message before
 the conversation history on every model request. The file is wrapped in a
 `<section-agent-md>` tag. The message overview shows the developer instructions
 (system prompt, sandbox notice, project instructions, final-review reminder,
-and enabled skills) before the conversation. The `.AGENTS.md` contents appear
+and enabled skills) before the conversation. The sandbox notice and final-review
+reminder are labeled `[developer · sandbox]` and `[developer · final-review]`,
+without source paths. The `.AGENTS.md` contents appear
 under a `[developer · .AGENTS.md]` heading; these instruction messages are not
 editable conversation rows or saved in the session. Project instructions do not
 change `/system`. Restart Kikka to pick up edits.
@@ -159,10 +161,19 @@ working directory to continue. Sessions live in `$XDG_STATE_HOME/kikka/sessions`
 (default `~/.local/state/kikka/sessions`). Pending tool calls do not run on
 resume; use `/retry` if you want to run them.
 
-Every model request/response (raw bodies) and tool call/result is appended to a
-JSON lines file in `$XDG_STATE_HOME/kikka/logs` (default
-`~/.local/state/kikka/logs`), see `-log-dir`. Every entry has a UTC timestamp;
-completed operations also record `duration_ms`. Use `/log` to see the path.
+Press `Ctrl+L` to open the live log pane from anywhere in the harness. Use the
+arrow keys or Page Up / Page Down to scroll, and `Esc` or `Ctrl+L` to return.
+The default level is INFO (blue), with WARN in yellow and ERROR in red. INFO
+records surface user-relevant events, such as adding the final-review developer
+prompt when `prek` and a config are detected.
+
+Use `-log-level debug` to include detailed traces, including raw Copilot
+request and response bodies, tool arguments, and tool output. These may contain
+sensitive conversation or command data. The log pane shows recent records and
+truncates long entries; the full structured JSON lines go to
+`$XDG_STATE_HOME/kikka/logs` (default `~/.local/state/kikka/logs`). Use `/log`
+to see the current file path, or `-log-dir` to change the directory. Records have
+a UTC timestamp, level, message, and event-specific fields such as `duration_ms`.
 
 ## Agent Skills
 
@@ -187,8 +198,8 @@ Inspect the diff and report findings with file and line references.
 ```
 
 The first valid skill with a given name wins. Invalid files are skipped, and
-name collisions and nonstandard metadata are recorded in `/log` as
-`skill_discovery_warning` events. Restart Kikka to refresh the catalog.
+name collisions and nonstandard metadata appear as warnings in the log pane
+(`Ctrl+L`). Restart Kikka to refresh the catalog.
 
 When skills are available, Kikka shows a checklist before model selection.
 Every skill starts checked, even when resuming. Use ↑/↓ to move, Space to

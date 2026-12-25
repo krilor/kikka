@@ -36,8 +36,8 @@ func TestBlockingMinionSharesSetupButNotHistory(t *testing.T) {
 	}
 	worker := sp.reqs[1]
 	if worker.Model != "m2" || len(worker.Input) != 4 ||
-		worker.Input[0].Text() != `<context type="system" from=""/>`+"\n\nsystem" ||
-		worker.Input[1].Role != chat.Developer || !strings.HasPrefix(worker.Input[1].Text(), `<context type="sandbox" from="prompts/sandbox.md"/>`+"\n\n") ||
+		worker.Input[0].Text() != `<context type="system"/>`+"\n\nsystem" ||
+		worker.Input[1].Role != chat.Developer || !strings.HasPrefix(worker.Input[1].Text(), `<context type="sandbox"/>`+"\n\n") ||
 		worker.Input[2].Role != chat.Developer || !strings.Contains(worker.Input[2].Text(), "project instructions") ||
 		worker.Input[3].Text() != "check the fixture" || len(worker.Tools) != 1 ||
 		worker.Tools[0].Name != chat.BashTool || !strings.Contains(string(worker.Tools[0].Parameters), `"required": ["command", "intent"]`) ||

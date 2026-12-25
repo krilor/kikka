@@ -85,7 +85,7 @@ func TestAgentsInRequestsAndTranscript(t *testing.T) {
 	}
 	for i, req := range fp.reqs {
 		if len(req.Input) != 4+2*i ||
-			req.Input[0].Role != chat.Developer || req.Input[0].Text() != `<context type="system" from=""/>`+"\n\nsys" ||
+			req.Input[0].Role != chat.Developer || req.Input[0].Text() != `<context type="system"/>`+"\n\nsys" ||
 			req.Input[2].Role != chat.Developer || !strings.HasPrefix(req.Input[2].Text(), `<context type="project-instructions" from=".AGENTS.md"/>`+"\n\n") || !strings.HasSuffix(req.Input[2].Text(), section) ||
 			req.Input[3].Role != chat.User || req.Input[3].Text() != "first question" {
 			t.Errorf("unexpected request %d: %+v", i, req)
@@ -116,7 +116,7 @@ func TestPrekFinalReviewInRequest(t *testing.T) {
 		t.Fatalf("got %d input items with prek, want %d", len(with.Input), len(without.Input)+1)
 	}
 	review := with.Input[len(with.Input)-2]
-	if review.Role != chat.Developer || !strings.Contains(review.Text(), "After changing files") ||
+	if review.Role != chat.Developer || !strings.HasPrefix(review.Text(), `<context type="final-review"/>`+"\n\nAfter changing files") ||
 		!strings.Contains(review.Text(), "`prek run --files $(git diff --name-only HEAD; git ls-files -o --exclude-standard) --hide-status passed --hide-status skipped` as a final review step") {
 		t.Errorf("unexpected final review message: %+v", review)
 	}
@@ -128,7 +128,7 @@ func TestPrekFinalReviewInRequest(t *testing.T) {
 	// Terminal wrapping may break a hyphenated token across lines. Rejoin it
 	// before checking the rendered developer instruction.
 	plainOverview = strings.ReplaceAll(plainOverview, "- ", "-")
-	for _, want := range []string{"[developer]", "sys", "[developer · prompts/sandbox.md]", "[developer · .pre-commit-config.yaml]", "prek run --files $(git diff --name-only HEAD; git ls-files -o --exclude-standard) --hide-status passed --hide-status skipped"} {
+	for _, want := range []string{"[developer · system]", "sys", "[developer · sandbox]", "[developer · final-review]", "prek run --files $(git diff --name-only HEAD; git ls-files -o --exclude-standard) --hide-status passed --hide-status skipped"} {
 		if !strings.Contains(plainOverview, want) {
 			t.Errorf("message overview missing developer instruction %q: %s", want, plainOverview)
 		}
@@ -244,7 +244,7 @@ func TestEditSystemAndMessageThenRetry(t *testing.T) {
 		t.Fatalf("want 2 calls, got %d", len(fp.reqs))
 	}
 	r := fp.reqs[1]
-	if len(r.Input) != 3 || r.Input[0].Text() != `<context type="system" from=""/>`+"\n\nnew sys" || r.Input[2].Text() != "edited" {
+	if len(r.Input) != 3 || r.Input[0].Text() != `<context type="system"/>`+"\n\nnew sys" || r.Input[2].Text() != "edited" {
 		t.Errorf("retry request = %+v", r)
 	}
 }
@@ -445,7 +445,7 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 			}
 			if tc.noSandbox && strings.Contains(got, notice) {
 				t.Errorf("sandbox notice should not appear with --no-sandbox: %s", got)
-			} else if !tc.noSandbox && (!strings.Contains(got, "[developer · prompts/sandbox.md]") || !strings.Contains(got, notice)) {
+			} else if !tc.noSandbox && (!strings.Contains(got, "[developer · sandbox]") || !strings.Contains(got, notice)) {
 				t.Errorf("message overview should include the sandbox developer message: %s", got)
 			}
 			typeAndEnter(t, m, "hello")
@@ -458,7 +458,7 @@ func TestToolsCommandShowsHarnessTools(t *testing.T) {
 					t.Errorf("--no-sandbox should omit the developer message: %+v", input)
 				}
 			} else if len(input) != 2 || input[0].Role != chat.Developer ||
-				input[0].Text() != `<context type="sandbox" from="prompts/sandbox.md"/>`+"\n\n"+notice || input[1].Role != chat.User {
+				input[0].Text() != `<context type="sandbox"/>`+"\n\n"+notice || input[1].Role != chat.User {
 				t.Errorf("expected a separate sandbox developer message before history: %+v", input)
 			}
 			for _, tool := range fp.reqs[0].Tools {
@@ -745,7 +745,7 @@ func TestResumeRestoresConversationWithoutSending(t *testing.T) {
 	}
 	req := fp.reqs[0]
 	if req.Model != saved.Model || len(req.Input) != 4 ||
-		req.Input[0].Text() != `<context type="system" from=""/>`+"\n\n"+saved.Instructions || req.Input[2].Text() != saved.Input[0].Text() || req.Input[3].Text() != saved.Draft {
+		req.Input[0].Text() != `<context type="system"/>`+"\n\n"+saved.Instructions || req.Input[2].Text() != saved.Input[0].Text() || req.Input[3].Text() != saved.Draft {
 		t.Fatalf("unexpected resumed request: %+v", req)
 	}
 }

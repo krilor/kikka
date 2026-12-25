@@ -1,8 +1,10 @@
 package copilot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -37,7 +39,7 @@ func TestCompleteSendsSystemAndToolsAndParsesToolCall(t *testing.T) {
 			return
 		}
 		msgs := req["messages"].([]any)
-		if first := msgs[0].(map[string]any); first["role"] != "developer" || first["content"] != `<context type="system" from=""/>`+"\n\nsys" {
+		if first := msgs[0].(map[string]any); first["role"] != "developer" || first["content"] != `<context type="system"/>`+"\n\nsys" {
 			t.Errorf("first message = %v", first)
 		}
 		if len(req["tools"].([]any)) != 1 {
@@ -206,7 +208,7 @@ func TestResponsesModelUsesResponsesEndpoint(t *testing.T) {
 	if strings.Join(types, ",") != "message,message,function_call,function_call_output" {
 		t.Errorf("input types = %v", types)
 	}
-	if first := input[0].(map[string]any); first["role"] != "developer" || first["content"] != `<context type="system" from=""/>`+"\n\nsys" {
+	if first := input[0].(map[string]any); first["role"] != "developer" || first["content"] != `<context type="system"/>`+"\n\nsys" {
 		t.Errorf("first input = %v", first)
 	}
 	if last := input[3].(map[string]any); last["call_id"] != "c1" || last["output"] != "out" {
@@ -273,5 +275,30 @@ func TestResponsesReplaysOutputItems(t *testing.T) {
 	var result chat.Item
 	if err := json.Unmarshal(replay[4], &result); err != nil || result.CallID != "c1" || string(result.Output) != `""` {
 		t.Errorf("replayed tool result = %s", replay[4])
+	}
+}
+
+func TestInferenceTracesAreDebugOnly(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeTestResponse(t, w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"test reply"}}]}`)
+	})
+	req := chat.Request{Model: "m", Input: []chat.Item{chat.TextMessage(chat.User, "test prompt")}}
+	var out bytes.Buffer
+	var level slog.LevelVar // Defaults to INFO.
+	c.log = slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: &level}))
+	if _, err := c.Complete(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("inference emitted logs at INFO: %s", &out)
+	}
+	level.Set(slog.LevelDebug)
+	if _, err := c.Complete(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"level":"DEBUG"`, `"msg":"model_request"`, "test prompt", `"msg":"model_response"`, "test reply", `"duration_ms":`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("inference trace missing %s: %s", want, &out)
+		}
 	}
 }

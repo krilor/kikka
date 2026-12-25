@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
-	"github.com/krilor/kikka/internal/calllog"
 	"github.com/krilor/kikka/internal/chat"
 	"github.com/krilor/kikka/internal/tools"
 )
@@ -68,7 +68,7 @@ func Definition() chat.ToolDef {
 // expose delegation recursively. req is a fresh, worker-owned request. onItems
 // receives newly appended items and each model response’s usage for display.
 // The observer must not retain or modify the slice.
-func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, executor tools.Executor, id string, req chat.Request, onItems func([]chat.Item, chat.Usage)) (string, error) {
+func Run(ctx context.Context, provider chat.Provider, log *slog.Logger, executor tools.Executor, id string, req chat.Request, onItems func([]chat.Item, chat.Usage)) (string, error) {
 	for range maxRounds {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -111,11 +111,11 @@ func Run(ctx context.Context, provider chat.Provider, log *calllog.Logger, execu
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			log.Log("minion_tool_call", map[string]any{"minion_id": id, "call": call})
+			log.DebugContext(ctx, "minion_tool_call", "minion_id", id, "call", call)
 			start := time.Now()
 			output := executor.Execute(ctx, call)
 			at := time.Now()
-			log.LogTimed(at, at.Sub(start), "minion_tool_result", map[string]any{"minion_id": id, "call_id": call.CallID, "output": output})
+			log.DebugContext(ctx, "minion_tool_result", "minion_id", id, "call_id", call.CallID, "output", output, "duration_ms", at.Sub(start).Milliseconds())
 			item := chat.ToolResult(call.CallID, output)
 			item.Timing = chat.Timing{At: at, Elapsed: at.Sub(start)}
 			req.Input = append(req.Input, item)

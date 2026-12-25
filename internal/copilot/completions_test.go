@@ -23,7 +23,7 @@ func TestToCompletionRequestGroupsParallelCalls(t *testing.T) {
 		},
 	})
 	msgs := req.Messages
-	if len(msgs) != 6 || msgs[0].Role != chat.Developer || *msgs[0].Content != `<context type="system" from=""/>`+"\n\nsys" || msgs[1].Role != chat.User {
+	if len(msgs) != 6 || msgs[0].Role != chat.Developer || *msgs[0].Content != `<context type="system"/>`+"\n\nsys" || msgs[1].Role != chat.User {
 		t.Fatalf("messages = %+v", msgs)
 	}
 	if m := msgs[2]; m.Role != chat.Assistant || *m.Content != "checking" || len(m.ToolCalls) != 2 ||
